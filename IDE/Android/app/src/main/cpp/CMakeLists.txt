@@ -16,6 +16,12 @@ set(wolfssl_DIR      ${CMAKE_SOURCE_DIR}/wolfssl/)
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall")
 #set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -Werror")
 
+# Align ELF LOAD segments to 16 KB so the shared libraries load on
+# devices using 16 KB memory pages (Android 15+). NDK r28+ does this
+# by default; older NDKs need it set explicitly.
+set(CMAKE_SHARED_LINKER_FLAGS
+    "${CMAKE_SHARED_LINKER_FLAGS} -Wl,-z,max-page-size=16384")
+
 # ---------------- wolfSSL Normal vs. FIPS Ready Selection ---------------------
 # Select if wolfSSL is normal ("normal") or FIPS Ready ("fipsready")
 # wolfSSL FIPS Ready is available for download on the wolfssl.com download page.
@@ -147,9 +153,10 @@ elseif("${WOLFSSL_PKG_TYPE}" MATCHES "fipsready")
         # FIPS proper in the future. Please contact support@wolfssl.com for assistance
         # properly compiling for use with wolfCrypt FIPS variants.
         add_definitions(
-                -DHAVE_FIPS -DHAVE_FIPS_VERSION=5
-                -DHAVE_FIPS_VERSION_MAJOR=7 -DHAVE_FIPS_VERSION_MINOR=1
-                -DHAVE_FIPS_VERSION_PATCH=2 -DWC_RNG_SEED_CB -DHAVE_THREAD_LS
+                -DHAVE_FIPS -DHAVE_FIPS_VERSION=7
+                -DHAVE_FIPS_VERSION_MAJOR=7 -DHAVE_FIPS_VERSION_MINOR=0
+                -DHAVE_FIPS_VERSION_PATCH=0 -DWC_RNG_SEED_CB -DHAVE_THREAD_LS
+                -DHAVE_GMTIME_R
                 -DWOLFSSL_WOLFSSH -DNO_DO178 -DHAVE_REPRODUCIBLE_BUILD -DWC_NO_ASYNC_THREADING
 
                 -DNO_OLD_TLS -DWOLFSSL_TLS13 -DHAVE_TLS_EXTENSIONS -DHAVE_SNI
@@ -174,7 +181,7 @@ elseif("${WOLFSSL_PKG_TYPE}" MATCHES "fipsready")
                 -DHAVE_ECC521 -DWOLFSSL_ECDSA_SET_K -DWOLFSSL_VALIDATE_ECC_IMPORT
                 -DWOLFSSL_VALIDATE_ECC_KEYGEN
 
-                -DWOLFSSL_VALIDATE_FFC_IMPORT -DHAVE_FFDHE_Q -DHAVE_FFDHE_2048
+                -DHAVE_DH -DWOLFSSL_VALIDATE_FFC_IMPORT -DHAVE_FFDHE_Q -DHAVE_FFDHE_2048
                 -DHAVE_FFDHE_3072 -DHAVE_FFDHE_4096 -DHAVE_FFDHE_6144 -DHAVE_FFDHE_8192
                 -DHAVE_DH_DEFAULT_PARAMS
 
@@ -185,15 +192,13 @@ elseif("${WOLFSSL_PKG_TYPE}" MATCHES "fipsready")
                 -DWOLFSSL_AES_XTS -DWOLFSSL_AESXTS_STREAM -DWOLFSSL_AES_DIRECT
                 -DHAVE_AES_ECB -DHAVE_AES_KEYWRAP -DWOLFSSL_AES_XTS -DHAVE_AES_KEYWRAP
 
-                # Comment this out as it doesn't seem to match the default configuration.
-                -DHAVE_ED25519 -DHAVE_ED25519_KEY_IMPORT #-DHAVE_ED448 -DHAVE_ED448_KEY_IMPORT
-                #-DWOLFSSL_ED448_STREAMING_VERIFY
+                -DHAVE_ED25519 -DHAVE_ED25519_KEY_IMPORT -DHAVE_ED448 -DHAVE_ED448_KEY_IMPORT
+                -DWOLFSSL_ED448_STREAMING_VERIFY
 
                 -DHAVE_CURVE25519 -DHAVE_CURVE448
 
-                # Comment out SHAKEnnn because it depends on ED448.
                 -DWOLFSSL_SHA224 -DWOLFSSL_SHA384 -DWOLFSSL_SHA512 -DWOLFSSL_NOSHA512_224
-                -DWOLFSSL_NOSHA512_256 -DWOLFSSL_SHA3 #-DWOLFSSL_SHAKE128 -DWOLFSSL_SHAKE256
+                -DWOLFSSL_NOSHA512_256 -DWOLFSSL_SHA3 -DWOLFSSL_SHAKE128 -DWOLFSSL_SHAKE256
 
                 -DNO_DSA -DNO_RC4 -DNO_MD4 -DNO_DES3 -DNO_DES3_TLS_SUITES
 
@@ -263,6 +268,8 @@ list(REMOVE_ITEM TLS_SOURCES ${wolfssl_DIR}/src/pk_rsa.c)
 list(REMOVE_ITEM TLS_SOURCES ${wolfssl_DIR}/src/ssl_bn.c)
 list(REMOVE_ITEM TLS_SOURCES ${wolfssl_DIR}/src/ssl_api_cert.c)
 list(REMOVE_ITEM TLS_SOURCES ${wolfssl_DIR}/src/ssl_api_crl_ocsp.c)
+list(REMOVE_ITEM TLS_SOURCES ${wolfssl_DIR}/src/ssl_api_dtls.c)
+list(REMOVE_ITEM TLS_SOURCES ${wolfssl_DIR}/src/ssl_api_ext.c)
 list(REMOVE_ITEM TLS_SOURCES ${wolfssl_DIR}/src/ssl_api_pk.c)
 list(REMOVE_ITEM TLS_SOURCES ${wolfssl_DIR}/src/ssl_asn1.c)
 list(REMOVE_ITEM TLS_SOURCES ${wolfssl_DIR}/src/ssl_ech.c)
