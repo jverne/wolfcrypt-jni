@@ -13,6 +13,7 @@
         android:theme="@style/AppTheme"
         >
         <meta-data android:name="productId" android:value="1711276064" />
+        <meta-data android:name="storageRootPath" android:value="/mnt/hdd" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

@@ -16,7 +16,7 @@ android {
         //noinspection ExpiredTargetSdkVersion
         targetSdkVersion 23
         versionCode 1
-        versionName "1.0"
+        versionName "1.0.0"
         testInstrumentationRunner "android.support.test.runner.AndroidJUnitRunner"
         testInstrumentationRunnerArguments notClass: 'com.wolfssl.wolfcrypt.test.WolfCryptTestSuite,com.wolfssl.provider.jce.test.WolfJCETestSuite,com.wolfssl.wolfcrypt.test.fips.WolfCryptFipsTestSuite'
         ndk {
@@ -53,6 +53,21 @@ android {
     lintOptions {
         disable 'NewAPI'
     }
+
+    /* G2 linker/loader failure research, kept here as a reminder. G2 is
+     * outside the ESF target (G2.5 and newer) so this is not enabled.
+     * If revisited: keep the native libraries uncompressed (AGP 7+
+     * useLegacyPackaging false; noCompress '.so' if unsupported), then
+     * re-run the FIPS self-check on a device, since the libraries are then
+     * loaded straight from the APK.
+     *
+     * packagingOptions {
+     *     jniLibs {
+     *         useLegacyPackaging false
+     *         // noCompress += ['.so']
+     *     }
+     * }
+     */
     namespace 'com.example.wolfssl'
 }
 
@@ -104,6 +119,22 @@ if (project.hasProperty('ricohGradleDir')) {
     android.applicationVariants.all { variant ->
         variant.outputs.all {
             outputFileName = "../" + outputFileName
+        }
+        /* The flattened APK lives outside the package task's declared output
+         * directory, so Gradle never removes the previous one. When a
+         * manifest or build file change forces a full re-package, AGP then
+         * fails with "Zip file ... already contains entry". Delete this
+         * variant's stale APK just before it is packaged. */
+        variant.packageApplicationProvider.configure { pkg ->
+            pkg.doFirst {
+                variant.outputs.each { out ->
+                    def apk = new File(pkg.outputDirectory.get().asFile,
+                                       out.outputFileName)
+                    if (apk.exists()) {
+                        apk.delete()
+                    }
+                }
+            }
         }
     }
     apply from: "${ricohGradleDir}/ricoh.gradle"
