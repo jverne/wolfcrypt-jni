@@ -1,1 +1,11 @@
 include ':app'
+
+/* Disable the Gradle build cache for this project, whatever
+ * ~/.gradle/gradle.properties says. With AGP 7.1.3 and ricoh.gradle it
+ * restores stale outputs, causing '!directory.isDirectory' in
+ * merge*Resources and 'already contains entry' in package*. */
+buildCache {
+    local {
+        enabled = false
+    }
+}

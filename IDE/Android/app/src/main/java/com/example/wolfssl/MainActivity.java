@@ -24,6 +24,7 @@ package com.example.wolfssl;
 
 import android.support.v7.app.AppCompatActivity;
 import android.os.Bundle;
+import android.util.Log;
 import android.view.View;
 import android.widget.Button;
 import android.widget.TextView;
@@ -34,6 +35,7 @@ import java.security.Provider;
 import java.security.Security;
 
 import com.wolfssl.provider.jce.WolfCryptProvider;
+import com.wolfssl.wolfcrypt.Fips;
 
 public class MainActivity extends AppCompatActivity {
 
@@ -43,6 +45,7 @@ public class MainActivity extends AppCompatActivity {
             TextView tv = (TextView) findViewById(R.id.sample_text);
 
             try {
+                testFipsSelfCheck();
                 testFindProvider(tv);
             } catch (Exception e) {
                 e.printStackTrace();
@@ -75,6 +78,40 @@ public class MainActivity extends AppCompatActivity {
         button.setOnClickListener(buttonListener);
 
         setDisplayText("wolfCrypt JNI/JCE Android Studio Example app\n");
+        testFipsSelfCheck();
+    }
+
+    /* Report wolfCrypt FIPS module state: in-core integrity check (runs at
+     * library load), status, version, core hash, and algorithm CASTs.
+     * On a hash mismatch the expected value is in logcat (tag
+     * "wolfcryptjni-fips") and must be copied into CMakeLists.txt. */
+    private void testFipsSelfCheck()
+    {
+        final String TAG = "wolfcryptjni-fips";
+        try {
+            appendDisplayText("FIPS enabled: " + Fips.enabled + "\n");
+            appendDisplayText("FIPS version: " + Fips.fipsVersion + "\n");
+
+            int status = Fips.wolfCrypt_GetStatus_fips();
+            appendDisplayText("FIPS status: " + status +
+                (status == 0 ? " (OK)" : " (ERROR)") + "\n");
+
+            String hash = Fips.wolfCrypt_GetCoreHash_fips();
+            appendDisplayText("Core hash: " + hash + "\n");
+            Log.i(TAG, "core hash: " + hash);
+
+            int cast = Fips.runAllCast_fips();
+            appendDisplayText("CAST result: " + cast +
+                (cast == 0 ? " (PASS)" : " (FAILED)") + "\n");
+
+            boolean ok = Fips.enabled && status == 0 && cast == 0;
+            appendDisplayText("FIPS SELF-CHECK: " +
+                (ok ? "PASS" : "FAIL") + "\n");
+            Log.i(TAG, "FIPS SELF-CHECK: " + (ok ? "PASS" : "FAIL"));
+        } catch (Throwable t) {
+            Log.e(TAG, "FIPS self-check threw", t);
+            appendDisplayText("FIPS SELF-CHECK: FAIL (" + t + ")\n");
+        }
     }
 
     public void testFindProvider(TextView tv)

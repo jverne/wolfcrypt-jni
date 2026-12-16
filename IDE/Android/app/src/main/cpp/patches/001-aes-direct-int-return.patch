@@ -1,0 +1,34 @@
+--- a/wolfssl/wolfcrypt/aes.h	2026-11-16 16:14:14.591353800 -0500
++++ b/wolfssl/wolfcrypt/aes.h	2026-11-16 16:14:43.105521600 -0500
+@@ -366,6 +366,9 @@
+ #ifdef WOLFSSL_LINUXKM
+  WOLFSSL_API __must_check int wc_AesEncryptDirect(Aes* aes, byte* out, const byte* in);
+  WOLFSSL_API __must_check int wc_AesDecryptDirect(Aes* aes, byte* out, const byte* in);
++#elif defined(HAVE_FIPS) && defined(FIPS_VERSION_GE) && FIPS_VERSION_GE(5,3)
++ WOLFSSL_API int wc_AesEncryptDirect(Aes* aes, byte* out, const byte* in);
++ WOLFSSL_API int wc_AesDecryptDirect(Aes* aes, byte* out, const byte* in);
+ #else
+  WOLFSSL_API void wc_AesEncryptDirect(Aes* aes, byte* out, const byte* in);
+  WOLFSSL_API void wc_AesDecryptDirect(Aes* aes, byte* out, const byte* in);
+--- a/wolfcrypt/src/aes.c	2026-11-16 16:14:14.669523300 -0500
++++ b/wolfcrypt/src/aes.c	2026-11-16 16:14:43.214882500 -0500
+@@ -3173,6 +3173,19 @@
+ 
+         #endif /* WOLFSSL_AESNI */
+ 
++    #elif defined(HAVE_FIPS) && defined(FIPS_VERSION_GE) && FIPS_VERSION_GE(5,3)
++        int wc_AesEncryptDirect(Aes* aes, byte* out, const byte* in)
++        {
++            wc_AesEncrypt(aes, in, out);
++            return 0;
++        }
++        #ifdef HAVE_AES_DECRYPT
++        int wc_AesDecryptDirect(Aes* aes, byte* out, const byte* in)
++        {
++            wc_AesDecrypt(aes, in, out);
++            return 0;
++        }
++        #endif /* HAVE_AES_DECRYPT */
+     #else
+         /* Allow direct access to one block encrypt */
+         void wc_AesEncryptDirect(Aes* aes, byte* out, const byte* in)

@@ -19,6 +19,9 @@ android {
         versionName "1.0"
         testInstrumentationRunner "android.support.test.runner.AndroidJUnitRunner"
         testInstrumentationRunnerArguments notClass: 'com.wolfssl.wolfcrypt.test.WolfCryptTestSuite,com.wolfssl.provider.jce.test.WolfJCETestSuite,com.wolfssl.wolfcrypt.test.fips.WolfCryptFipsTestSuite'
+        ndk {
+            abiFilters 'armeabi-v7a', 'arm64-v8a'
+        }
         externalNativeBuild {
             cmake {
                 cppFlags ""
@@ -82,4 +85,26 @@ dependencies {
 
     // Desugaring requires multidex.
     implementation('com.android.support:multidex:1.0.3')
+}
+
+/* Patch the wolfCrypt FIPS in-core hash into libwolfssl.so after the native
+ * build (see fips-hash.gradle). */
+apply from: 'fips-hash.gradle'
+
+/* Optional Ricoh SOP packaging (gradlew dist / zipUnsignedApp). Only applied
+ * when ricohGradleDir is set (ex: in ~/.gradle/gradle.properties), so the
+ * project still builds without the Ricoh BuildEnv. ricoh.gradle must come
+ * after the android closure. */
+if (project.hasProperty('ricohGradleDir')) {
+    /* ricoh.gradle runs the full build (including lint) before packaging;
+     * match CAC-SOP and do not abort packaging on lint errors. */
+    android.lintOptions.abortOnError = false
+    /* ricoh.gradle expects the APK directly under outputs/apk, not in a
+     * per-variant subdirectory as AGP 4+ creates. */
+    android.applicationVariants.all { variant ->
+        variant.outputs.all {
+            outputFileName = "../" + outputFileName
+        }
+    }
+    apply from: "${ricohGradleDir}/ricoh.gradle"
 }

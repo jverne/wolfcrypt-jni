@@ -12,7 +12,7 @@
         android:supportsRtl="true"
         android:theme="@style/AppTheme"
         >
-        <meta-data android:name="productId" android:value="1679821824" />
+        <meta-data android:name="productId" android:value="1711276064" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

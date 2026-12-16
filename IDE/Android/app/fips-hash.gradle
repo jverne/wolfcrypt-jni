@@ -1,0 +1,327 @@
+/*
+ * fips-hash.gradle
+ *
+ * Computes the wolfCrypt FIPS in-core integrity hash (verifyCore[]) for the
+ * built libwolfssl.so of each ABI and patches it into the library in place.
+ * Pure Groovy/JDK: no Python, no device run, no second native build.
+ *
+ * How the module checks itself (wolfcrypt/src/fips_test.c, DoInCoreCheck):
+ *
+ *   HMAC-SHA256, key = hex-decoded coreKey[], over
+ *     1. code bytes  [wolfCrypt_FIPS_first,  wolfCrypt_FIPS_last)
+ *     2. rodata bytes [wolfCrypt_FIPS_ro_start, wolfCrypt_FIPS_ro_end)
+ *        with verifyCore[] itself skipped
+ *   and compares the upper case hex result with verifyCore[].
+ *
+ * Because verifyCore[] is excluded, writing the final value into it does not
+ * change the hash. The module hashes memory, so this only matches the file
+ * if nothing inside the ranges is relocated at load time; the tool checks
+ * that and fails otherwise.
+ *
+ * Note (ARM Thumb): the module hashes from the function pointer values of
+ * wolfCrypt_FIPS_first/last. For Thumb functions those have bit 0 set, so
+ * the code range starts one byte past the symbol's real address. The ELF
+ * symbol value has the same bit set, and is used as is here.
+ *
+ * Runs after the externalNativeBuild<Variant> tasks and patches every
+ * libwolfssl.so under build/intermediates. Patching is idempotent and
+ * writes in place, so hard links made by AGP stay consistent.
+ *
+ * Tasks:
+ *   fipsHashPatch   patch all built libwolfssl.so files now
+ *   fipsHashVerify  check embedded vs computed hash, fail on mismatch
+ */
+
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
+
+class FipsElfHash {
+    static final int PT_LOAD = 1
+    static final int SHT_SYMTAB = 2
+    static final int SHT_RELA = 4
+    static final int SHT_REL = 9
+    static final int SHT_DYNSYM = 11
+    static final int VERIFY_CORE_SIZE = 65 /* 64 hex digits + NUL */
+
+    final byte[] data
+    final ByteBuffer bb
+    boolean is64
+    List loads = []
+    List sections = []
+    Map symbols = [:]
+
+    FipsElfHash(byte[] bytes) {
+        data = bytes
+        bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        if (data.length < 64 || data[0] != 0x7f || data[1] != 0x45 ||
+            data[2] != 0x4c || data[3] != 0x46) {
+            throw new IllegalArgumentException('not an ELF file')
+        }
+        if (data[5] != 1) {
+            throw new IllegalArgumentException('only little endian ELF')
+        }
+        is64 = (data[4] == 2)
+        parse()
+    }
+
+    long u(long off, int size) {
+        int o = (int) off
+        switch (size) {
+            case 1: return bb.get(o) & 0xFFL
+            case 2: return bb.getShort(o) & 0xFFFFL
+            case 4: return bb.getInt(o) & 0xFFFFFFFFL
+            default: return bb.getLong(o)
+        }
+    }
+
+    String cstr(long off) {
+        int s = (int) off
+        int e = s
+        while (data[e] != 0) { e++ }
+        return new String(data, s, e - s, 'US-ASCII')
+    }
+
+    void parse() {
+        long phoff = is64 ? u(0x20, 8) : u(0x1C, 4)
+        long shoff = is64 ? u(0x28, 8) : u(0x20, 4)
+        int phentsize = (int) u(is64 ? 0x36 : 0x2A, 2)
+        int phnum = (int) u(is64 ? 0x38 : 0x2C, 2)
+        int shentsize = (int) u(is64 ? 0x3A : 0x2E, 2)
+        int shnum = (int) u(is64 ? 0x3C : 0x30, 2)
+
+        for (int i = 0; i < phnum; i++) {
+            long b = phoff + (long) i * phentsize
+            if (u(b, 4) != PT_LOAD) { continue }
+            if (is64) {
+                loads << [u(b + 16, 8), u(b + 8, 8), u(b + 32, 8)]
+            } else {
+                loads << [u(b + 8, 4), u(b + 4, 4), u(b + 16, 4)]
+            }
+        }
+
+        for (int i = 0; i < shnum; i++) {
+            long b = shoff + (long) i * shentsize
+            if (is64) {
+                sections << [type: u(b + 4, 4), flags: u(b + 8, 8),
+                    offset: u(b + 24, 8), size: u(b + 32, 8),
+                    link: (int) u(b + 40, 4), entsize: u(b + 56, 8)]
+            } else {
+                sections << [type: u(b + 4, 4), flags: u(b + 8, 4),
+                    offset: u(b + 16, 4), size: u(b + 20, 4),
+                    link: (int) u(b + 24, 4), entsize: u(b + 36, 4)]
+            }
+        }
+
+        /* .symtab first so its values win over .dynsym for the same name */
+        [SHT_SYMTAB, SHT_DYNSYM].each { wanted ->
+            sections.findAll { it.type == wanted }.each { s ->
+                readSymbols(s)
+            }
+        }
+    }
+
+    void readSymbols(Map s) {
+        long strOff = sections[s.link].offset
+        long ent = s.entsize ?: (is64 ? 24 : 16)
+        long n = s.size / ent
+        for (long i = 1; i < n; i++) {
+            long b = s.offset + i * ent
+            long nameIdx = u(b, 4)
+            if (nameIdx == 0) { continue }
+            long value = is64 ? u(b + 8, 8) : u(b + 4, 4)
+            long size = is64 ? u(b + 16, 8) : u(b + 8, 4)
+            String name = cstr(strOff + nameIdx)
+            if (!symbols.containsKey(name)) {
+                symbols[name] = [value: value, size: size]
+            }
+        }
+    }
+
+    boolean hasFipsSymbols() {
+        return symbols.containsKey('wolfCrypt_FIPS_first')
+    }
+
+    Map sym(String name) {
+        Map s = symbols[name]
+        if (s == null) {
+            throw new IllegalStateException(
+                "symbol '${name}' not found (is the library stripped?)")
+        }
+        return s
+    }
+
+    /* Map a virtual address to a file offset through the PT_LOAD segments */
+    int fileOffset(long vaddr) {
+        for (def l : loads) {
+            if (vaddr >= l[0] && vaddr < l[0] + l[2]) {
+                return (int) (vaddr - l[0] + l[1])
+            }
+        }
+        throw new IllegalStateException(
+            "address 0x${Long.toHexString(vaddr)} is not file backed")
+    }
+
+    /* File offset of [start, start+len), requiring one contiguous mapping */
+    int span(long start, long len) {
+        int o = fileOffset(start)
+        if (len > 0 && fileOffset(start + len - 1) - o != len - 1) {
+            throw new IllegalStateException(
+                "range 0x${Long.toHexString(start)}+${len} is not contiguous")
+        }
+        return o
+    }
+
+    /* Load time relocations inside the hashed ranges would make the hash
+     * depend on the load address. */
+    void checkNoRelocations(List ranges) {
+        sections.findAll {
+            it.type == SHT_REL || it.type == SHT_RELA
+        }.each { s ->
+            long ent = s.entsize ?: (is64 ? (s.type == SHT_RELA ? 24 : 16) :
+                                            (s.type == SHT_RELA ? 12 : 8))
+            for (long i = 0; i < (long) (s.size / ent); i++) {
+                long r = is64 ? u(s.offset + i * ent, 8) :
+                                u(s.offset + i * ent, 4)
+                ranges.each { rg ->
+                    if (r >= rg[0] && r < rg[1]) {
+                        throw new IllegalStateException(
+                            "relocation at 0x${Long.toHexString(r)} falls " +
+                            'inside the FIPS hashed range')
+                    }
+                }
+            }
+        }
+    }
+
+    static byte[] hexToBytes(String h) {
+        byte[] out = new byte[h.length().intdiv(2)]
+        for (int i = 0; i < out.length; i++) {
+            out[i] = (byte) Integer.parseInt(h.substring(2 * i, 2 * i + 2), 16)
+        }
+        return out
+    }
+
+    /* Returns [computed:, embedded:, offset:] for verifyCore[] */
+    Map compute() {
+        Map first = sym('wolfCrypt_FIPS_first')
+        Map last = sym('wolfCrypt_FIPS_last')
+        Map roStart = sym('wolfCrypt_FIPS_ro_start')
+        Map roEnd = sym('wolfCrypt_FIPS_ro_end')
+        Map vc = sym('verifyCore')
+        Map ck = sym('coreKey')
+
+        if (vc.size != VERIFY_CORE_SIZE) {
+            throw new IllegalStateException(
+                "verifyCore is ${vc.size} bytes, expected ${VERIFY_CORE_SIZE}" +
+                ' (64 hex digits + NUL); fix WOLFCRYPT_FIPS_CORE_HASH_VALUE ' +
+                'placeholder length in CMakeLists.txt')
+        }
+
+        long codeStart = first.value
+        long codeEnd = last.value
+        long roS = roStart.value
+        long roE = roEnd.value
+        checkNoRelocations([[codeStart, codeEnd], [roS, roE]])
+
+        String keyHex = new String(data, fileOffset(ck.value), 64, 'US-ASCII')
+        Mac mac = Mac.getInstance('HmacSHA256')
+        mac.init(new SecretKeySpec(hexToBytes(keyHex), 'HmacSHA256'))
+
+        mac.update(data, span(codeStart, codeEnd - codeStart),
+                   (int) (codeEnd - codeStart))
+
+        long start = roS
+        if (vc.value >= roS && vc.value < roE) {
+            int len = (int) (vc.value - roS)
+            mac.update(data, span(roS, len), len)
+            start = vc.value + vc.size
+        }
+        int len2 = (int) (roE - start)
+        mac.update(data, span(start, len2), len2)
+
+        String computed = mac.doFinal().collect {
+            String.format('%02X', it & 0xFF)
+        }.join('')
+        int vcOff = fileOffset(vc.value)
+        String embedded = new String(data, vcOff, 64, 'US-ASCII')
+        return [computed: computed, embedded: embedded, offset: vcOff]
+    }
+}
+
+/* Libraries to process: everything AGP/CMake produced for libwolfssl.so */
+def fipsBuiltLibs = {
+    fileTree(dir: "${project.buildDir}/intermediates",
+             includes: ['cmake/**/obj/**/libwolfssl.so',
+                        'cxx/**/obj/**/libwolfssl.so']).files.sort()
+}
+
+def fipsRelPath = { File f ->
+    project.projectDir.toPath().relativize(f.toPath()).toString()
+}
+
+/* Returns true if the library carried FIPS symbols and was handled */
+def fipsHashLib = { File f, boolean patch ->
+    FipsElfHash elf = new FipsElfHash(f.bytes)
+    if (!elf.hasFipsSymbols()) {
+        logger.info("FIPS hash: ${fipsRelPath(f)} is not a FIPS build, skipped")
+        return null
+    }
+    Map r = elf.compute()
+    boolean match = (r.computed == r.embedded)
+    if (patch && !match) {
+        RandomAccessFile raf = new RandomAccessFile(f, 'rw')
+        try {
+            raf.seek(r.offset)
+            raf.write(r.computed.getBytes('US-ASCII'))
+        } finally {
+            raf.close()
+        }
+        logger.lifecycle("FIPS hash patched ${fipsRelPath(f)}: ${r.computed}")
+    } else {
+        logger.lifecycle("FIPS hash ${match ? 'ok' : 'MISMATCH'} " +
+            "${fipsRelPath(f)}: ${r.computed}" +
+            (match ? '' : " (embedded ${r.embedded})"))
+    }
+    return match || patch
+}
+
+def fipsPatchAll = {
+    def libs = fipsBuiltLibs()
+    if (libs.isEmpty()) {
+        throw new GradleException(
+            'FIPS hash: no libwolfssl.so found under build/intermediates')
+    }
+    libs.each { fipsHashLib(it, true) }
+}
+
+tasks.register('fipsHashPatch') {
+    group = 'Packaging'
+    description = 'Patch the FIPS in-core hash into built libwolfssl.so files'
+    doLast { fipsPatchAll() }
+}
+
+tasks.register('fipsHashVerify') {
+    group = 'Packaging'
+    description = 'Verify the embedded FIPS in-core hash in built libraries'
+    doLast {
+        def libs = fipsBuiltLibs()
+        if (libs.isEmpty()) {
+            throw new GradleException('FIPS hash: no libwolfssl.so found')
+        }
+        def bad = libs.findAll { fipsHashLib(it, false) == false }
+        if (!bad.isEmpty()) {
+            throw new GradleException(
+                "FIPS hash mismatch in ${bad.collect { fipsRelPath(it) }}")
+        }
+    }
+}
+
+/* Patch right after each native build so every later step (merge, strip,
+ * package) sees the final library. */
+tasks.matching {
+    it.name ==~ /externalNativeBuild(Debug|Release|RelWithDebInfo|MinSizeRel)/
+}.configureEach { t ->
+    t.doLast { fipsPatchAll() }
+}

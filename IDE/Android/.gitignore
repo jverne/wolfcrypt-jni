@@ -12,3 +12,6 @@
 /build
 /captures
 .externalNativeBuild
+
+TEMP_MANIFEST.mf
+*.dalp

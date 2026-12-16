@@ -130,16 +130,10 @@ elseif("${WOLFSSL_PKG_TYPE}" MATCHES "fipsready")
 
         if("${ANDROID_ABI}" MATCHES "arm64-v8a")
                 # https://developer.android.com/ndk/guides/abis#arm64-v8a
-                add_definitions(-DWOLFCRYPT_FIPS_CORE_HASH_VALUE=DF2FF40654C405467072356FBA6C02A88F17E79B08A1A8F3A887C0F6AB4E4650)
+                add_definitions(-DWOLFCRYPT_FIPS_CORE_HASH_VALUE=000000000000000000000000000000000000000000000000000000000000000F)
         elseif("${ANDROID_ABI}" MATCHES "armeabi-v7a")
                 # https://developer.android.com/ndk/guides/abis#v7a
-                add_definitions(-DWOLFCRYPT_FIPS_CORE_HASH_VALUE=DF2FF40654C405467072356FBA6C02A88F17E79B08A1A8F3A887C0F6AB4E4650)
-        elseif("${ANDROID_ABI}" MATCHES "x86_64")
-                # https://developer.android.com/ndk/guides/abis#86-64
-                add_definitions(-DWOLFCRYPT_FIPS_CORE_HASH_VALUE=DF2FF40654C405467072356FBA6C02A88F17E79B08A1A8F3A887C0F6AB4E4650)
-        elseif("${ANDROID_ABI}" MATCHES "x86")
-                # https://developer.android.com/ndk/guides/abis#x86
-                add_definitions(-DWOLFCRYPT_FIPS_CORE_HASH_VALUE=DF2FF40654C405467072356FBA6C02A88F17E79B08A1A8F3A887C0F6AB4E4650)
+                add_definitions(-DWOLFCRYPT_FIPS_CORE_HASH_VALUE=000000000000000000000000000000000000000000000000000000000000000F)
         endif()
 
         # Add preprocessor defines to CFLAGS, these match those placed into
@@ -156,14 +150,16 @@ elseif("${WOLFSSL_PKG_TYPE}" MATCHES "fipsready")
                 -DHAVE_FIPS -DHAVE_FIPS_VERSION=7
                 -DHAVE_FIPS_VERSION_MAJOR=7 -DHAVE_FIPS_VERSION_MINOR=0
                 -DHAVE_FIPS_VERSION_PATCH=0 -DWC_RNG_SEED_CB -DHAVE_THREAD_LS
-                -DHAVE_GMTIME_R
+                -DHAVE_GMTIME_R -DWC_AES_BLOCK_SIZE=16
+                -DWC_SHA3_128_BLOCK_SIZE=168
+                -DHAVE_CHACHA -DHAVE_POLY1305 -DHAVE_CTS
                 -DWOLFSSL_WOLFSSH -DNO_DO178 -DHAVE_REPRODUCIBLE_BUILD -DWC_NO_ASYNC_THREADING
 
                 -DNO_OLD_TLS -DWOLFSSL_TLS13 -DHAVE_TLS_EXTENSIONS -DHAVE_SNI
                 -DHAVE_KEYING_MATERIAL -DHAVE_TLS_EXTENSIONS -DHAVE_SUPPORTED_CURVES
                 -DHAVE_EXTENDED_MASTER -DHAVE_ENCRYPT_THEN_MAC -DWOLFSSL_JNI -DHAVE_EX_DATA
                 -DKEEP_PEER_CERT -DWOLFSSL_ALWAYS_VERIFY_CB -DWOLFSSL_DTLS -DOPENSSL_EXTRA
-                -DOPENSSL_ALL -DWOLFSSL_ERROR_CODE_OPENSSL -DHAVE_CRL -DHAVE_CRL_MONITOR
+                -DOPENSSL_ALL -DWOLFSSL_ERROR_CODE_OPENSSL -DHAVE_CRL
                 -DHAVE_OCSP -DPERSIST_SESSION_CACHE -DPERSIST_CERT_CACHE -DATOMIC_USER
                 -DWOLFSSL_CERT_EXT -DWOLFSSL_CERT_GEN -DWOLFSSL_CERT_REQ -DWOLFSSL_KEY_GEN
                 -DHAVE_ALPN -DWOLFSSL_ALT_CERT_CHAINS -DSESSION_CERTS -DWOLFSSL_ENCRYPTED_KEYS
@@ -190,7 +186,7 @@ elseif("${WOLFSSL_PKG_TYPE}" MATCHES "fipsready")
                 -DHAVE_AESGCM -DGCM_TABLE_4BIT -DWOLFSSL_AESGCM_STREAM -DHAVE_AESCCM
                 -DWOLFSSL_AES_COUNTER -DWOLFSSL_CMAC -DWOLFSSL_AES_OFB -DWOLFSSL_AES_CFB
                 -DWOLFSSL_AES_XTS -DWOLFSSL_AESXTS_STREAM -DWOLFSSL_AES_DIRECT
-                -DHAVE_AES_ECB -DHAVE_AES_KEYWRAP -DWOLFSSL_AES_XTS -DHAVE_AES_KEYWRAP
+                -DHAVE_AES_ECB -DHAVE_AES_KEYWRAP
 
                 -DHAVE_ED25519 -DHAVE_ED25519_KEY_IMPORT -DHAVE_ED448 -DHAVE_ED448_KEY_IMPORT
                 -DWOLFSSL_ED448_STREAMING_VERIFY
@@ -198,7 +194,7 @@ elseif("${WOLFSSL_PKG_TYPE}" MATCHES "fipsready")
                 -DHAVE_CURVE25519 -DHAVE_CURVE448
 
                 -DWOLFSSL_SHA224 -DWOLFSSL_SHA384 -DWOLFSSL_SHA512 -DWOLFSSL_NOSHA512_224
-                -DWOLFSSL_NOSHA512_256 -DWOLFSSL_SHA3 -DWOLFSSL_SHAKE128 -DWOLFSSL_SHAKE256
+                -DWOLFSSL_NOSHA512_256 -DWOLFSSL_SHA3 -DWOLFSSL_SHAKE256
 
                 -DNO_DSA -DNO_RC4 -DNO_MD4 -DNO_DES3 -DNO_DES3_TLS_SUITES
 
@@ -238,22 +234,16 @@ elseif("${WOLFSSL_MATH_LIB}" MATCHES "spmath")
                 # Using ASM for SP, need to use WOLFSSL_SP_MATH instead of WOLFSSL_SP_MATH_ALL
                 add_definitions(-DWOLFSSL_SP_MATH)
                 add_definitions(-DWOLFSSL_SP_ASM -DWOLFSSL_SP_ARM64 -DWOLFSSL_SP_ARM64_ASM -DHAVE___UINT128_T)
+                # API 21+ has accept4/inotify_init1 for CRL monitor
+                add_definitions(-DHAVE_CRL_MONITOR)
         elseif("${ANDROID_ABI}" MATCHES "armeabi-v7a")
                 # Add SP optimizations for ARMv7 here when available.
                 # Not using ASM, need to use WOLFSSL_SP_MATH_ALL for SW-only implementation
                 add_definitions(-DWOLFSSL_SP_MATH_ALL)
-        elseif("${ANDROID_ABI}" MATCHES "x86_64")
-                # Using ASM for SP, need to use WOLFSSL_SP_MATH instead of WOLFSSL_SP_MATH_ALL
-                add_definitions(-DWOLFSSL_SP_MATH)
-                add_definitions(-DWOLFSSL_SP_ASM -DWOLFSSL_SP_X86_64 -DWOLFSSL_SP_X86_64_ASM -DHAVE___UINT128_T)
-                list(APPEND CRYPTO_SOURCES ${wolfssl_DIR}/wolfcrypt/src/sp_x86_64_asm.S)
-        elseif("${ANDROID_ABI}" MATCHES "x86")
-                # Add SP optimizations for X86 here when available.
-                # Not using ASM, need to use WOLFSSL_SP_MATH_ALL for SW-only implementation
-                add_definitions(-DWOLFSSL_SP_MATH_ALL)
-        else()
-                # Not using ASM, need to use WOLFSSL_SP_MATH_ALL for SW-only implementation
-                add_definitions(-DWOLFSSL_SP_MATH_ALL)
+                # API 17 (G2/G2.5) NDK lacks accept4 and inotify_init1 (both API 21+).
+                # CRL monitor (inotify) already excluded by not defining HAVE_CRL_MONITOR.
+                # accept4 in wc_accept_cloexec is guarded by __USE_GNU which we cannot
+                # undefine cleanly; provide a shim in wolfssl_fips_compat.c instead.
         endif()
 endif()
 
@@ -346,6 +336,10 @@ elseif("${WOLFSSL_PKG_TYPE}" MATCHES "fipsready")
         list(APPEND CRYPTO_SOURCES ${wolfssl_DIR}/wolfcrypt/src/ge_operations.c)
         list(APPEND CRYPTO_SOURCES ${wolfssl_DIR}/wolfcrypt/src/fe_448.c)
         list(APPEND CRYPTO_SOURCES ${wolfssl_DIR}/wolfcrypt/src/ge_448.c)
+        list(APPEND CRYPTO_SOURCES ${wolfssl_DIR}/wolfcrypt/src/chacha.c)
+        list(APPEND CRYPTO_SOURCES ${wolfssl_DIR}/wolfcrypt/src/poly1305.c)
+        list(APPEND CRYPTO_SOURCES ${wolfssl_DIR}/wolfcrypt/src/chacha20_poly1305.c)
+        list(APPEND CRYPTO_SOURCES ${CMAKE_SOURCE_DIR}/wolfssl_fips_compat.c)
 endif()
 
 # wolfSSL will be compiled as a SHARED library
