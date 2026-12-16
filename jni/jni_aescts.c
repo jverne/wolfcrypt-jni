@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -26,7 +26,9 @@
 #elif !defined(__ANDROID__)
     #include <wolfssl/options.h>
 #endif
+#include <wolfssl/version.h>
 #include <wolfssl/wolfcrypt/aes.h>
+#include <wolfssl/wolfcrypt/memory.h>
 #include <wolfssl/openssl/aes.h>
 #include <wolfssl/openssl/modes.h>
 
@@ -45,7 +47,6 @@ typedef struct {
     AES_KEY key;
     byte iv[AES_BLOCK_SIZE];
 } AesCtsCtx;
-
 
 #endif /* OPENSSL_EXTRA && !NO_AES && HAVE_CTS */
 
@@ -75,16 +76,12 @@ JNIEXPORT jlong JNICALL Java_com_wolfssl_wolfcrypt_AesCts_mallocNativeStruct_1in
 #endif
 }
 
-JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_AesCts_native_1set_1key_1internal
-  (JNIEnv* env, jobject this, jbyteArray key_object, jbyteArray iv_object, jint opmode)
+JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_AesCts_native_1free
+  (JNIEnv* env, jobject this)
 {
 #if defined(OPENSSL_EXTRA) && !defined(NO_AES) && defined(HAVE_CTS) && \
     !defined(WOLFSSL_NO_OPENSSL_AES_LOW_LEVEL_API)
-    int ret = 0;
     AesCtsCtx* ctx = NULL;
-    byte* key = NULL;
-    byte* iv  = NULL;
-    word32 keySz = 0;
 
     ctx = (AesCtsCtx*) getNativeStruct(env, this);
     if ((*env)->ExceptionOccurred(env)) {
@@ -92,11 +89,51 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_AesCts_native_1set_1key_1inter
         return;
     }
 
-    key = getByteArray(env, key_object);
+    LogStr("free AesCts %p\n", ctx);
+
+    if (ctx != NULL) {
+        /* NativeStruct.xfree() handles the memory deallocation */
+    #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+        !defined(WOLFSSL_NO_FORCE_ZERO)
+        wc_ForceZero(ctx, sizeof(AesCtsCtx));
+    #else
+        XMEMSET(ctx, 0, sizeof(AesCtsCtx));
+    #endif
+    }
+#else
+    throwNotCompiledInException(env);
+#endif
+}
+
+JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_AesCts_native_1set_1key_1internal
+  (JNIEnv* env, jobject this, jbyteArray key_object, jbyteArray iv_object, jint opmode)
+{
+#if defined(OPENSSL_EXTRA) && !defined(NO_AES) && defined(HAVE_CTS) && \
+    !defined(WOLFSSL_NO_OPENSSL_AES_LOW_LEVEL_API)
+    int ret = 0;
+    int rc = 0;
+    AesCtsCtx* ctx = NULL;
+    byte* key = NULL;
+    byte* iv  = NULL;
+    word32 keySz = 0;
+    word32 ivSz  = 0;
+    jboolean keyIsCopy = JNI_FALSE;
+
+    ctx = (AesCtsCtx*) getNativeStruct(env, this);
+    if ((*env)->ExceptionOccurred(env)) {
+        /* getNativeStruct may throw exception, prevent throwing another */
+        return;
+    }
+
+    key = getByteArrayIsCopy(env, key_object, &keyIsCopy);
     iv  = getByteArray(env, iv_object);
     keySz = getByteArrayLength(env, key_object);
+    ivSz  = getByteArrayLength(env, iv_object);
 
     if (ctx == NULL || key == NULL || iv == NULL) {
+        ret = BAD_FUNC_ARG;
+    }
+    else if (ivSz != AES_BLOCK_SIZE) {
         ret = BAD_FUNC_ARG;
     }
 
@@ -105,15 +142,19 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_AesCts_native_1set_1key_1inter
          * CTS uses CBC mode internally. */
         if (opmode == 0) {
             /* ENCRYPT_MODE */
-            ret = AES_set_encrypt_key(key, keySz * 8, &ctx->key);
+            rc = AES_set_encrypt_key(key, keySz * 8, &ctx->key);
         }
         else {
             /* DECRYPT_MODE */
-            ret = AES_set_decrypt_key(key, keySz * 8, &ctx->key);
+            rc = AES_set_decrypt_key(key, keySz * 8, &ctx->key);
         }
 
-        /* Store IV for use in update operations */
-        if (ret == 0) {
+        /* Compatibility layer status is not a wolfCrypt error code */
+        if (rc != 0) {
+            ret = BAD_FUNC_ARG;
+        }
+        else {
+            /* Store IV for use in update operations */
             XMEMCPY(ctx->iv, iv, AES_BLOCK_SIZE);
         }
     }
@@ -125,7 +166,7 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_AesCts_native_1set_1key_1inter
     LogStr("AES_set_key(ctx=%p, keySz=%d, mode=%d) = %d\n",
         ctx, keySz, opmode, ret);
 
-    releaseByteArray(env, key_object, key, JNI_ABORT);
+    releaseByteArrayZeroize(env, key_object, key, keySz, keyIsCopy, JNI_ABORT);
     releaseByteArray(env, iv_object, iv, JNI_ABORT);
 #else
     throwNotCompiledInException(env);
@@ -176,9 +217,6 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_AesCts_native_1update_1interna
 
         LogStr("update called: ctx=%p, opmode=%d, length=%d\n",
             ctx, opmode, length);
-        LogStr("Input plaintext:\n");
-        LogHex((byte*)(input + offset), 0, length);
-
         if (length == AES_BLOCK_SIZE) {
             /* RFC 3962/8009: Special case for exactly one block.
              * CTS reduces to plain CBC encryption - no stealing needed.
@@ -208,9 +246,6 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_AesCts_native_1update_1interna
                 iv, (cbc128_f)AES_cbc_encrypt);
         }
 
-        LogStr("Output ciphertext:\n");
-        LogHex((byte*)(output + outputOffset), 0, (outLen > 0) ? outLen : 0);
-
         if (outLen == 0) {
             /* CTS functions return 0 on error */
             ret = BAD_FUNC_ARG;
@@ -222,11 +257,6 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_AesCts_native_1update_1interna
         LogStr("CTS operation (ctx=%p, mode=%d, len=%d) = %d\n",
             ctx, opmode, length, ret);
     }
-
-    LogStr("input[%u]: [%p]\n", (word32)length, input + offset);
-    LogHex((byte*) input, offset, length);
-    LogStr("output[%u]: [%p]\n", (word32)length, output + outputOffset);
-    LogHex((byte*) output, outputOffset, length);
 
     releaseByteArray(env, input_object, input, JNI_ABORT);
     releaseByteArray(env, output_object, output,

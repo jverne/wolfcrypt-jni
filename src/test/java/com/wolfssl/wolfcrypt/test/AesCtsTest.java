@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -117,8 +117,30 @@ public class AesCtsTest {
         }
 
         try {
+            aesCts.setKey(new byte[20], IV, AesCts.ENCRYPT_MODE);
+            fail("unsupported key length should be rejected.");
+        } catch (WolfCryptException e) {
+            assertEquals("key length failure must map to BAD_FUNC_ARG",
+                WolfCryptError.BAD_FUNC_ARG, e.getError());
+        }
+
+        try {
             aesCts.setKey(KEY_128, null, AesCts.ENCRYPT_MODE);
             fail("iv should not be null for CTS mode.");
+        } catch (WolfCryptException e) {
+            /* test must throw */
+        }
+
+        try {
+            aesCts.setKey(KEY_128, new byte[8], AesCts.ENCRYPT_MODE);
+            fail("iv shorter than one AES block should be rejected.");
+        } catch (WolfCryptException e) {
+            /* test must throw */
+        }
+
+        try {
+            aesCts.setKey(KEY_128, new byte[24], AesCts.ENCRYPT_MODE);
+            fail("iv longer than one AES block should be rejected.");
         } catch (WolfCryptException e) {
             /* test must throw */
         }
@@ -203,6 +225,29 @@ public class AesCtsTest {
             Aes.BLOCK_SIZE + 1, result17.length);
 
         aesCts.releaseNativeStruct();
+    }
+
+    @Test
+    public void releaseAndReuseShouldWork() {
+        AesCts aesCts = new AesCts();
+
+        try {
+            aesCts.setKey(KEY_128, IV, AesCts.ENCRYPT_MODE);
+            aesCts.releaseNativeStruct();
+
+            /* second release must be a safe no-op */
+            aesCts.releaseNativeStruct();
+
+            /* object must re-init cleanly after release and still work
+             * right */
+            aesCts.setKey(KEY_128, IV, AesCts.ENCRYPT_MODE);
+            byte[] ciphertext = aesCts.update(PLAINTEXT_17);
+
+            assertArrayEquals("AES-128-CTS encryption failed after re-init",
+                CIPHERTEXT_17, ciphertext);
+        } finally {
+            aesCts.releaseNativeStruct();
+        }
     }
 
     @Test

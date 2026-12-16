@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -26,19 +26,39 @@
 #elif !defined(__ANDROID__)
     #include <wolfssl/options.h>
 #endif
+#include <wolfssl/version.h>
 
 #include <wolfssl/wolfcrypt/types.h>
 #include <wolfssl/wolfcrypt/asn.h>
 #include <wolfssl/wolfcrypt/coding.h>
 #include <wolfssl/wolfcrypt/asn_public.h>
 #include <wolfssl/wolfcrypt/error-crypt.h>
+#include <wolfssl/wolfcrypt/hash.h>
+#include <wolfssl/wolfcrypt/memory.h>
 #include <wolfssl/ssl.h>
 #include <wolfssl/wolfio.h>
 #include <com_wolfssl_wolfcrypt_WolfCrypt.h>
 #include <wolfcrypt_jni_error.h>
+#include <wolfcrypt_jni_NativeStruct.h>
 
 /* #define WOLFCRYPT_JNI_DEBUG_ON */
 #include <wolfcrypt_jni_debug.h>
+
+/* Max PEM input size for the single-block PEM to DER conversion functions.
+ * Ample room for real cert/key, but bounds upper memory use. */
+#define WC_JNI_MAX_PEM_SIZE (1024 * 1024)
+
+/* Max password size for encrypted PEM conversion, the public Java constant
+ * through the generated header */
+#define WC_JNI_MAX_PASSWORD_SIZE \
+    com_wolfssl_wolfcrypt_WolfCrypt_MAX_PEM_PASSWORD_SIZE
+
+/* Force-zero a buffer holding sensitive material */
+#if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && !defined(WOLFSSL_NO_FORCE_ZERO)
+    #define WC_JNI_FORCE_ZERO(p, len) wc_ForceZero((p), (len))
+#else
+    #define WC_JNI_FORCE_ZERO(p, len) XMEMSET((p), 0, (len))
+#endif
 
 JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_WolfCrypt_getWC_1HASH_1TYPE_1NONE
   (JNIEnv* env, jclass class)
@@ -124,6 +144,40 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_WolfCrypt_getWC_1HASH_1TYPE_1S
     return WC_HASH_TYPE_SHA3_512;
 }
 
+JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_WolfCrypt_getWC_1HASH_1TYPE_1SHAKE128
+  (JNIEnv* env, jclass class)
+{
+#ifdef WOLFSSL_SHAKE128
+    return WC_HASH_TYPE_SHAKE128;
+#else
+    return -1;
+#endif
+}
+
+JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_WolfCrypt_getWC_1HASH_1TYPE_1SHAKE256
+  (JNIEnv* env, jclass class)
+{
+#ifdef WOLFSSL_SHAKE256
+    return WC_HASH_TYPE_SHAKE256;
+#else
+    return -1;
+#endif
+}
+
+JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_WolfCrypt_wcHashGetDigestSize
+  (JNIEnv* env, jclass jcl, jint hashType)
+{
+    (void)env;
+    (void)jcl;
+
+#ifndef NO_HASH_WRAPPER
+    return (jint)wc_HashGetDigestSize((enum wc_HashType)hashType);
+#else
+    (void)hashType;
+    return NOT_COMPILED_IN;
+#endif
+}
+
 JNIEXPORT jboolean JNICALL Java_com_wolfssl_wolfcrypt_WolfCrypt_CrlEnabled
   (JNIEnv* env, jclass jcl)
 {
@@ -191,9 +245,9 @@ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_wolfcrypt_WolfCrypt_wcBase16Encode
         }
     }
 
-    /* Check for integer overflow: inputSz * 2 must fit in word32 */
+    /* Encoded output is twice the input and must fit in a Java array */
     if (ret == 0) {
-        if (inputSz < 0 || (word32)inputSz > (0xFFFFFFFFU / 2)) {
+        if (inputSz < 0 || inputSz > (0x7FFFFFFF / 2)) {
             ret = BAD_FUNC_ARG;
         }
     }
@@ -207,7 +261,7 @@ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_wolfcrypt_WolfCrypt_wcBase16Encode
 
     if (ret == 0) {
         /* Output size is 2x input size */
-        outLen = (word32)(inputSz * 2);
+        outLen = (word32)inputSz * 2U;
         output = (byte*)XMALLOC(outLen, NULL, DYNAMIC_TYPE_TMP_BUFFER);
         if (output == NULL) {
             ret = MEMORY_E;
@@ -354,7 +408,7 @@ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_wolfcrypt_WolfCrypt_wcBase16Decode
 }
 
 JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_wolfcrypt_WolfCrypt_wcKeyPemToDer
-    (JNIEnv* env, jclass jcl, jbyteArray pemArr, jstring passwordStr)
+    (JNIEnv* env, jclass jcl, jbyteArray pemArr, jbyteArray pwArr)
 {
 #if !defined(NO_ASN) && !defined(WOLFSSL_NO_PEM) && !defined(NO_CODING)
     int ret = 0;
@@ -362,7 +416,11 @@ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_wolfcrypt_WolfCrypt_wcKeyPemToDer
     jint pemSz = 0;
     byte* pem = NULL;
     byte* der = NULL;
-    const char* password = NULL;
+    byte* pw = NULL;
+    jint pwSz = 0;
+    char* password = NULL;
+    jboolean pwIsCopy = JNI_FALSE;
+    jboolean pemIsCopy = JNI_FALSE;
     jbyteArray derArr = NULL;
     (void)jcl;
 
@@ -375,20 +433,16 @@ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_wolfcrypt_WolfCrypt_wcKeyPemToDer
     }
 
     if (ret == 0) {
-        pem = (byte*)(*env)->GetByteArrayElements(env, pemArr, NULL);
         pemSz = (*env)->GetArrayLength(env, pemArr);
-        if (pem == NULL || pemSz <= 0) {
+        if (pemSz <= 0 || pemSz > WC_JNI_MAX_PEM_SIZE) {
             ret = BAD_FUNC_ARG;
         }
     }
 
-    /* Get password if provided */
     if (ret == 0) {
-        if (passwordStr != NULL) {
-            password = (*env)->GetStringUTFChars(env, passwordStr, NULL);
-            if (password == NULL) {
-                ret = MEMORY_E;
-            }
+        pem = (byte*)(*env)->GetByteArrayElements(env, pemArr, &pemIsCopy);
+        if (pem == NULL) {
+            ret = BAD_FUNC_ARG;
         }
     }
 
@@ -398,10 +452,42 @@ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_wolfcrypt_WolfCrypt_wcKeyPemToDer
         if (der == NULL) {
             ret = MEMORY_E;
         }
+        else {
+            XMEMSET(der, 0, pemSz);
+        }
+    }
+
+    /* Copy the password into a NUL terminated buffer. Reject an embedded NUL
+     * rather than let wc_KeyPemToDer() silently truncate the password. */
+    if (ret == 0 && pwArr != NULL) {
+        pwSz = (*env)->GetArrayLength(env, pwArr);
+        if (pwSz < 0 || pwSz > WC_JNI_MAX_PASSWORD_SIZE) {
+            ret = BAD_FUNC_ARG;
+        }
+        if (ret == 0 && pwSz > 0) {
+            pw = (byte*)(*env)->GetByteArrayElements(env, pwArr, &pwIsCopy);
+            if (pw == NULL) {
+                ret = MEMORY_E;
+            }
+        }
+        if (ret == 0) {
+            password = (char*)XMALLOC(pwSz + 1, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+            if (password == NULL) {
+                ret = MEMORY_E;
+            }
+        }
+        if (ret == 0) {
+            if (pwSz > 0) {
+                XMEMCPY(password, pw, pwSz);
+            }
+            password[pwSz] = '\0';
+            if (XSTRLEN(password) != (size_t)pwSz) {
+                ret = BAD_FUNC_ARG;
+            }
+        }
     }
 
     if (ret == 0) {
-        XMEMSET(der, 0, pemSz);
         ret = wc_KeyPemToDer(pem, pemSz, der, pemSz, password);
         if (ret > 0) {
             derSz = ret;
@@ -426,12 +512,19 @@ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_wolfcrypt_WolfCrypt_wcKeyPemToDer
     }
 
     if (pem != NULL) {
+        zeroizeByteArrayCopy(pem, pemSz, pemIsCopy);
         (*env)->ReleaseByteArrayElements(env, pemArr, (jbyte*)pem, JNI_ABORT);
     }
+    if (pw != NULL) {
+        zeroizeByteArrayCopy(pw, pwSz, pwIsCopy);
+        (*env)->ReleaseByteArrayElements(env, pwArr, (jbyte*)pw, JNI_ABORT);
+    }
     if (password != NULL) {
-        (*env)->ReleaseStringUTFChars(env, passwordStr, password);
+        WC_JNI_FORCE_ZERO(password, pwSz + 1);
+        XFREE(password, NULL, DYNAMIC_TYPE_TMP_BUFFER);
     }
     if (der != NULL) {
+        WC_JNI_FORCE_ZERO(der, pemSz);
         XFREE(der, NULL, DYNAMIC_TYPE_TMP_BUFFER);
     }
     if (ret != 0) {
@@ -444,7 +537,7 @@ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_wolfcrypt_WolfCrypt_wcKeyPemToDer
     (void)env;
     (void)jcl;
     (void)pemArr;
-    (void)passwordStr;
+    (void)pwArr;
     throwNotCompiledInException(env);
     return NULL;
 #endif /* !NO_ASN && !WOLFSSL_NO_PEM && !NO_CODING) */
@@ -471,9 +564,15 @@ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_wolfcrypt_WolfCrypt_wcCertPemToDer
     }
 
     if (ret == 0) {
-        pem = (byte*)(*env)->GetByteArrayElements(env, pemArr, NULL);
         pemSz = (*env)->GetArrayLength(env, pemArr);
-        if (pem == NULL || pemSz <= 0) {
+        if (pemSz <= 0 || pemSz > WC_JNI_MAX_PEM_SIZE) {
+            ret = BAD_FUNC_ARG;
+        }
+    }
+
+    if (ret == 0) {
+        pem = (byte*)(*env)->GetByteArrayElements(env, pemArr, NULL);
+        if (pem == NULL) {
             ret = BAD_FUNC_ARG;
         }
     }
@@ -553,9 +652,15 @@ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_wolfcrypt_WolfCrypt_wcPubKeyPemToD
     }
 
     if (ret == 0) {
-        pem = (byte*)(*env)->GetByteArrayElements(env, pemArr, NULL);
         pemSz = (*env)->GetArrayLength(env, pemArr);
-        if (pem == NULL || pemSz <= 0) {
+        if (pemSz <= 0 || pemSz > WC_JNI_MAX_PEM_SIZE) {
+            ret = BAD_FUNC_ARG;
+        }
+    }
+
+    if (ret == 0) {
+        pem = (byte*)(*env)->GetByteArrayElements(env, pemArr, NULL);
+        if (pem == NULL) {
             ret = BAD_FUNC_ARG;
         }
     }

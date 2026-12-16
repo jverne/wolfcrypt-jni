@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -30,6 +30,7 @@ import java.util.Iterator;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.LinkedBlockingQueue;
 import javax.crypto.ShortBufferException;
 
@@ -82,6 +83,54 @@ public class Sha224Test {
     @Test
     public void constructorShouldNotInitializeNativeStruct() {
         assertEquals(NativeStruct.NULL, new Sha224().getNativeStruct());
+    }
+
+    /* Exposes protected native_final() to test its position validation */
+    private static class ExposedSha224 extends Sha224 {
+        public void finalAt(ByteBuffer hash, int position) {
+            native_final(hash, position);
+        }
+    }
+
+    @Test
+    public void finalWithInvalidPositionShouldThrow() {
+        ExposedSha224 sha = new ExposedSha224();
+        ByteBuffer hash = ByteBuffer.allocateDirect(Sha224.DIGEST_SIZE);
+
+        /* initialize digest state */
+        sha.update(new byte[4]);
+
+        try {
+            sha.finalAt(hash, -1);
+            fail("native_final() should have thrown for negative position");
+        } catch (WolfCryptException e) {
+            /* expected */
+        }
+
+        try {
+            sha.finalAt(hash, 1);
+            fail("native_final() should have thrown for position leaving " +
+                "less than DIGEST_SIZE bytes");
+        } catch (WolfCryptException e) {
+            /* expected */
+        }
+    }
+
+    @Test
+    public void updateWithWrappedOffsetAndLenShouldThrow() {
+        Sha224 sha = new Sha224();
+        byte[] data = new byte[8];
+
+        /* offset + len wraps int arithmetic, update must reject it */
+        try {
+            sha.update(data, 1, Integer.MAX_VALUE);
+            fail("update() should have thrown for wrapped offset + len");
+        } catch (IllegalStateException e) {
+            /* init failure is not the bounds rejection */
+            throw e;
+        } catch (RuntimeException e) {
+            /* expected */
+        }
     }
 
     @Test
@@ -164,6 +213,37 @@ public class Sha224Test {
     }
 
     @Test
+    public void initResetsObjectMidStream() {
+
+        Sha224 sha = new Sha224();
+        byte[] data = dataVector[1].getBytes();
+        byte[] expected = Util.h2b(hashVector[1]);
+
+        sha.update(dataVector[2].getBytes());
+        sha.init();
+        sha.update(data);
+        assertArrayEquals(expected, sha.digest());
+
+        sha.releaseNativeStruct();
+    }
+
+    @Test
+    public void reuseObjectAfterRelease() {
+
+        Sha224 sha = new Sha224();
+        byte[] data = dataVector[1].getBytes();
+        byte[] expected = Util.h2b(hashVector[1]);
+
+        sha.update(data);
+        assertArrayEquals(expected, sha.digest());
+        sha.releaseNativeStruct();
+
+        sha.update(data);
+        assertArrayEquals(expected, sha.digest());
+        sha.releaseNativeStruct();
+    }
+
+    @Test
     public void copyObject() {
 
         Sha224 sha = null;
@@ -224,7 +304,9 @@ public class Sha224Test {
         }
 
         /* wait for all threads to complete */
-        latch.await();
+        assertTrue("timed out waiting for threads to finish",
+            latch.await(120, TimeUnit.SECONDS));
+        service.shutdown();
 
         /* compare all digests, all should be the same across threads */
         Iterator<byte[]> listIterator = results.iterator();

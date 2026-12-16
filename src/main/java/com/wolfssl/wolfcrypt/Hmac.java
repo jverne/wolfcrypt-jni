@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -126,6 +126,8 @@ public class Hmac extends NativeStruct {
      */
     protected native long mallocNativeStruct() throws OutOfMemoryError;
 
+    private native void native_free();
+
     /**
      * Check if type is -1, if so that type is not compiled in at native
      * wolfSSL level.
@@ -182,7 +184,10 @@ public class Hmac extends NativeStruct {
 
                 this.type = type;
 
-                /* Save copy of key[] into this.key */
+                /* Save copy of key[] into this.key, zero old one first */
+                if (this.key != null) {
+                    Arrays.fill(this.key, (byte)0);
+                }
                 this.key = new byte[key.length];
                 System.arraycopy(key, 0, this.key, 0, key.length);
             }
@@ -209,6 +214,21 @@ public class Hmac extends NativeStruct {
 
             /* Re-set the key and type */
             wc_HmacSetKey(type, key);
+        }
+    }
+
+    /**
+     * Release native Hmac structure.
+     * Synchronized on this object so a concurrent release cannot free
+     * the native struct while another synchronized method is using it.
+     */
+    @Override
+    public synchronized void releaseNativeStruct() {
+        synchronized (pointerLock) {
+            if (getNativeStruct() != NativeStruct.NULL) {
+                native_free();
+            }
+            super.releaseNativeStruct();
         }
     }
 

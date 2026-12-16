@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -30,6 +30,8 @@ import org.junit.runner.Description;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.math.BigInteger;
+import java.security.InvalidKeyException;
+import java.security.Key;
 import java.security.KeyFactory;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
@@ -38,6 +40,7 @@ import java.security.PrivateKey;
 import java.security.Provider;
 import java.security.PublicKey;
 import java.security.Security;
+import java.security.Signature;
 import java.security.spec.InvalidKeySpecException;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
@@ -49,6 +52,7 @@ import java.security.interfaces.RSAPrivateKey;
 import java.security.interfaces.RSAPublicKey;
 
 import javax.crypto.Cipher;
+import javax.crypto.spec.SecretKeySpec;
 
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -57,6 +61,7 @@ import com.wolfssl.provider.jce.WolfCryptProvider;
 import com.wolfssl.wolfcrypt.FeatureDetect;
 import com.wolfssl.wolfcrypt.Rsa;
 import com.wolfssl.wolfcrypt.test.TimedTestWatcher;
+import com.wolfssl.wolfcrypt.test.Util;
 
 /**
  * JUnit4 test cases for WolfCryptRSAKeyFactory
@@ -161,6 +166,79 @@ public class WolfCryptRSAKeyFactoryTest {
             /* Verify encoded forms match */
             assertArrayEquals(encoded, generated.getEncoded());
         }
+    }
+
+    /* X.509 SubjectPublicKeyInfo encoding of a 512-bit RSA public key using
+     * legacy OIW algorithm OID 1.3.14.3.2.15, as encoded by JDK releases
+     * prior to JDK-8146293. Same encoding used by OpenJDK test
+     * TestRSAOidSupport (JDK-8242897). */
+    private static final String LEGACY_OID_RSA_SPKI =
+        "3058300906052b0e03020f0500034b003048024100d7157c65e8f22557d8" +
+        "a857122cfe85bddfaba3064c21b345e2a7cdd8a6751e519ab861c5109fb8" +
+        "8cce45d161b9817bc0eccdc30fda69e62cc577775f2c1d66bd0203010001";
+
+    /* DER-encoded AlgorithmIdentifier for rsaEncryption
+     * (1.2.840.113549.1.1.1) with NULL parameters */
+    private static final String RSA_ALG_ID_HEX =
+        "300d06092a864886f70d0101010500";
+
+    /* DER-encoded legacy OIW OID 1.3.14.3.2.15 */
+    private static final String OIW_RSA_OID_HEX = "06052b0e03020f";
+
+    /**
+     * Helper method to check if haystack byte array contains needle
+     * byte array as a contiguous subsequence.
+     */
+    private static boolean containsBytes(byte[] haystack, byte[] needle) {
+        for (int i = 0; i <= haystack.length - needle.length; i++) {
+            int j = 0;
+            while (j < needle.length && haystack[i + j] == needle[j]) {
+                j++;
+            }
+            if (j == needle.length) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @Test
+    public void testGeneratePublicFromLegacyOidX509Spec()
+        throws Exception {
+
+        if (!rsaKeyFactoryAvailable()) {
+            return;
+        }
+
+        KeyFactory kf = KeyFactory.getInstance("RSA", "wolfJCE");
+        assertNotNull(kf);
+
+        /* Decode X.509 encoding using legacy RSA algorithm OID */
+        X509EncodedKeySpec spec =
+            new X509EncodedKeySpec(Util.h2b(LEGACY_OID_RSA_SPKI));
+        PublicKey generated = kf.generatePublic(spec);
+        assertNotNull(generated);
+        assertTrue(generated instanceof RSAPublicKey);
+
+        RSAPublicKey rsaPub = (RSAPublicKey)generated;
+        assertEquals("RSA", rsaPub.getAlgorithm());
+        assertEquals(512, rsaPub.getModulus().bitLength());
+
+        /* Re-encoded key should use standard rsaEncryption OID, not
+         * contain the legacy OID, and be decodable again */
+        byte[] encoded = rsaPub.getEncoded();
+        assertNotNull(encoded);
+        assertTrue("Re-encoded SPKI should contain rsaEncryption " +
+            "AlgorithmIdentifier",
+            containsBytes(encoded, Util.h2b(RSA_ALG_ID_HEX)));
+        assertFalse("Re-encoded SPKI should not contain legacy OIW OID",
+            containsBytes(encoded, Util.h2b(OIW_RSA_OID_HEX)));
+
+        RSAPublicKey rsaPub2 = (RSAPublicKey)kf.generatePublic(
+            new X509EncodedKeySpec(encoded));
+        assertEquals(rsaPub.getModulus(), rsaPub2.getModulus());
+        assertEquals(rsaPub.getPublicExponent(),
+            rsaPub2.getPublicExponent());
     }
 
     @Test
@@ -444,6 +522,81 @@ public class WolfCryptRSAKeyFactoryTest {
 
         /* Verify provider is wolfJCE */
         assertEquals("wolfJCE", kf.getProvider().getName());
+    }
+
+    @Test
+    public void testForeignPrivateKeyTranslation() throws Exception {
+
+        if (!rsaKeyFactoryAvailable()) {
+            return;
+        }
+
+        KeyFactory kf = KeyFactory.getInstance("RSA", "wolfJCE");
+        byte[] msg = "foreign RSA key translation".getBytes();
+
+        if (Security.getProvider("SunRsaSign") != null) {
+            KeyPairGenerator kpg =
+                KeyPairGenerator.getInstance("RSA", "SunRsaSign");
+            kpg.initialize(2048);
+            KeyPair kp = kpg.generateKeyPair();
+
+            RSAPrivateKey priv = (RSAPrivateKey)kf.translateKey(
+                kp.getPrivate());
+            assertArrayEquals(kp.getPrivate().getEncoded(),
+                priv.getEncoded());
+
+            Signature signer = Signature.getInstance("SHA256withRSA",
+                "wolfJCE");
+            signer.initSign(priv);
+            signer.update(msg);
+            Signature verifier = Signature.getInstance("SHA256withRSA",
+                "SunRsaSign");
+            verifier.initVerify(kp.getPublic());
+            verifier.update(msg);
+            assertTrue(verifier.verify(signer.sign()));
+        }
+
+        KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA", "wolfJCE");
+        kpg.initialize(2048);
+        RSAPrivateKey src = (RSAPrivateKey)kpg.generateKeyPair().getPrivate();
+
+        String[] names = {"null key", "AES key", "null encoding",
+            "invalid encoding"};
+        Key[] bad = {null, new SecretKeySpec(new byte[16], "AES"),
+            foreignRSAPrivateKey(src, null),
+            foreignRSAPrivateKey(src, new byte[] {1, 2, 3})};
+
+        for (int i = 0; i < bad.length; i++) {
+            try {
+                kf.translateKey(bad[i]);
+                fail("translateKey accepted " + names[i]);
+            } catch (InvalidKeyException e) {
+                /* expected */
+            }
+        }
+    }
+
+    private static RSAPrivateKey foreignRSAPrivateKey(final RSAPrivateKey src,
+        final byte[] encoded) {
+
+        return new RSAPrivateKey() {
+            private static final long serialVersionUID = 1L;
+            public BigInteger getModulus() {
+                return src.getModulus();
+            }
+            public BigInteger getPrivateExponent() {
+                return src.getPrivateExponent();
+            }
+            public String getAlgorithm() {
+                return "RSA";
+            }
+            public String getFormat() {
+                return "PKCS#8";
+            }
+            public byte[] getEncoded() {
+                return encoded;
+            }
+        };
     }
 
     @Test

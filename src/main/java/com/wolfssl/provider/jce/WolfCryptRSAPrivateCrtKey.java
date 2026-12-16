@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -240,6 +240,7 @@ public class WolfCryptRSAPrivateCrtKey implements RSAPrivateCrtKey,
         if ((data != null) && (data.length > 1) && (data[0] == 0)) {
             byte[] result = new byte[data.length - 1];
             System.arraycopy(data, 1, result, 0, data.length - 1);
+            Arrays.fill(data, (byte)0);
             return result;
         }
         return data;

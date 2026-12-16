@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -25,6 +25,11 @@ import java.nio.ByteBuffer;
 
 /**
  * Thin JNI wrapper for the native WolfCrypt FIPS 140-2/3 specific APIs.
+ *
+ * Every buffer argument must be backed by at least the number of bytes given
+ * by its size argument, or by the fixed size the operation requires (block
+ * size, digest size). Undersized buffers and negative sizes are rejected with
+ * BAD_FUNC_ARG before the native call.
  *
  * -----------------------------------------------------------------------------
  * THREADING / SYNCHRONIZATION NOTE:
@@ -1818,9 +1823,14 @@ public class Fips extends WolfObject {
      * Creates the agreement agree of size agreeSz using Dh key private priv of
      * size privSz and peer's public key otherPub of size pubSz.
      *
+     * As with native wc_DhAgree(), agree must hold the full shared secret,
+     * which can be as long as the DH prime p. Native does not check agreeSz
+     * against the secret length.
+     *
      * @param key the Dh object.
      * @param agree the agree buffer.
-     * @param agreeSz the agree length.
+     * @param agreeSz on input the size of agree, on output the length of the
+     *        shared secret.
      * @param priv the private part buffer.
      * @param privSz the private part length.
      * @param otherPub the peer's public part buffer.
@@ -1840,9 +1850,14 @@ public class Fips extends WolfObject {
      * Creates the agreement agree of size agreeSz using Dh key private priv of
      * size privSz and peer's public key otherPub of size pubSz.
      *
+     * As with native wc_DhAgree(), agree must hold the full shared secret,
+     * which can be as long as the DH prime p. Native does not check agreeSz
+     * against the secret length.
+     *
      * @param key the Dh object.
      * @param agree the agree buffer.
-     * @param agreeSz the agree length.
+     * @param agreeSz on input the size of agree, on output the length of the
+     *        shared secret.
      * @param priv the private part buffer.
      * @param privSz the private part length.
      * @param otherPub the peer's public part buffer.

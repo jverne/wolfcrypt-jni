@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -38,6 +38,13 @@ public abstract class MessageDigest extends NativeStruct {
      * Initialize native structure
      */
     protected abstract void native_init();
+
+    /**
+     * Free resources held by an initialized native structure.
+     * Does nothing by default, subclasses holding native resources override.
+     */
+    protected void native_free() {
+    }
 
     /**
      * Native update
@@ -92,6 +99,13 @@ public abstract class MessageDigest extends NativeStruct {
      * Initialize object
      */
     public synchronized void init() {
+        state = WolfCryptState.UNINITIALIZED;
+
+        /* Free resources from a previous init, e.g. after digest() */
+        if (getNativeStruct() != NativeStruct.NULL) {
+            native_free();
+        }
+
         /* Allocate native struct pointer from NativeStruct */
         initNativeStruct();
 
@@ -169,9 +183,8 @@ public abstract class MessageDigest extends NativeStruct {
 
         checkStateAndInitialize();
 
-        if (((offset + len) > data.length) || offset < 0 || len < 0) {
-            throw new RuntimeException(
-                "Invalid offset or length");
+        if (offset < 0 || len < 0 || len > (data.length - offset)) {
+            throw new RuntimeException("Invalid offset or length");
         }
 
         native_update(data, offset, len);
@@ -289,7 +302,13 @@ public abstract class MessageDigest extends NativeStruct {
 
         /* reset state first, then free */
         state = WolfCryptState.UNINITIALIZED;
-        super.releaseNativeStruct();
+
+        synchronized (pointerLock) {
+            if (getNativeStruct() != NativeStruct.NULL) {
+                native_free();
+            }
+            super.releaseNativeStruct();
+        }
     }
 }
 

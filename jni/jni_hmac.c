@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -26,7 +26,9 @@
 #elif !defined(__ANDROID__)
     #include <wolfssl/options.h>
 #endif
+#include <wolfssl/version.h>
 #include <wolfssl/wolfcrypt/hmac.h>
+#include <wolfssl/wolfcrypt/memory.h>
 
 #include <com_wolfssl_wolfcrypt_Hmac.h>
 #include <wolfcrypt_jni_NativeStruct.h>
@@ -146,6 +148,34 @@ JNIEXPORT jlong JNICALL Java_com_wolfssl_wolfcrypt_Hmac_mallocNativeStruct
 #endif
 }
 
+JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Hmac_native_1free
+    (JNIEnv* env, jobject this)
+{
+#ifndef NO_HMAC
+    Hmac* hmac = (Hmac*) getNativeStruct(env, this);
+    if ((*env)->ExceptionOccurred(env)) {
+        /* getNativeStruct may throw exception, prevent throwing another */
+        return;
+    }
+
+    LogStr("free Hmac %p\n", hmac);
+
+    if (hmac) {
+        /* Free device/async/inner-hash resources, then zeroize key-derived
+         * ipad/opad. NativeStruct.xfree() frees the memory. */
+        wc_HmacFree(hmac);
+    #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+        !defined(WOLFSSL_NO_FORCE_ZERO)
+        wc_ForceZero(hmac, sizeof(Hmac));
+    #else
+        XMEMSET(hmac, 0, sizeof(Hmac));
+    #endif
+    }
+#else
+    throwNotCompiledInException(env);
+#endif
+}
+
 JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Hmac_wc_1HmacSetKey
     (JNIEnv* env, jobject this, jint type, jbyteArray key_object)
 {
@@ -154,6 +184,7 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Hmac_wc_1HmacSetKey
     Hmac* hmac = NULL;
     byte* key  = NULL;
     word32 keySz = 0;
+    jboolean keyIsCopy = JNI_FALSE;
 
     hmac = (Hmac*) getNativeStruct(env, this);
     if ((*env)->ExceptionOccurred(env)) {
@@ -161,19 +192,41 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Hmac_wc_1HmacSetKey
         return;
     }
 
-    key   = getByteArray(env, key_object);
-    keySz = getByteArrayLength(env, key_object);
+    if (key_object != NULL) {
+        key = (byte*)(*env)->GetByteArrayElements(env, key_object, &keyIsCopy);
+        if ((*env)->ExceptionOccurred(env)) {
+            return;
+        }
+        keySz = getByteArrayLength(env, key_object);
+    }
 
-    ret = (!hmac || !key)
-        ? BAD_FUNC_ARG
-        : wc_HmacSetKey(hmac, type, key, keySz);
+    if (hmac == NULL || key == NULL) {
+        ret = BAD_FUNC_ARG;
+    }
+    else {
+        ret = wc_HmacSetKey(hmac, type, key, keySz);
+    }
 
-    if (ret != 0)
+    if (ret != 0) {
         throwWolfCryptExceptionFromError(env, ret);
+    }
 
     LogStr("HmacInit(hmac=%p) = %d\n", hmac, ret);
 
-    releaseByteArray(env, key_object, key, JNI_ABORT);
+    if (key != NULL) {
+        /* Zero native key copy before release. Skip when not a copy,
+         * key then points at the caller's array and must not be cleared */
+        if (keyIsCopy == JNI_TRUE) {
+        #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+            !defined(WOLFSSL_NO_FORCE_ZERO)
+            wc_ForceZero(key, keySz);
+        #else
+            XMEMSET(key, 0, keySz);
+        #endif
+        }
+        (*env)->ReleaseByteArrayElements(env, key_object, (jbyte*)key,
+            JNI_ABORT);
+    }
 #else
     throwNotCompiledInException(env);
 #endif
@@ -234,8 +287,9 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Hmac_wc_1HmacUpdate___3BII
         throwWolfCryptExceptionFromError(env, ret);
 
     LogStr("wc_HmacUpdate(hmac=%p, data, length) = %d\n", hmac, ret);
-    LogStr("data[%u]: [%p]\n", (word32)length, data + offset);
-    LogHex((byte*) data, offset, length);
+    if (ret == 0) {
+        LogStr("data[%u]: [%p]\n", (word32)length, data + offset);
+    }
 
     releaseByteArray(env, data_object, data, JNI_ABORT);
 #else
@@ -273,8 +327,9 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Hmac_wc_1HmacUpdate__Ljava_nio
         throwWolfCryptExceptionFromError(env, ret);
 
     LogStr("wc_HmacUpdate(hmac=%p, data, length) = %d\n", hmac, ret);
-    LogStr("data[%u]: [%p]\n", (word32)length, data + offset);
-    LogHex((byte*) data, offset, length);
+    if (ret == 0) {
+        LogStr("data[%u]: [%p]\n", (word32)length, data + offset);
+    }
 #else
     throwNotCompiledInException(env);
 #endif
@@ -325,7 +380,12 @@ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_wolfcrypt_Hmac_wc_1HmacFinal
 
     LogStr("wc_HmacFinal(hmac=%p, result) = %d\n", hmac, ret);
     LogStr("result[%u]: [%p]\n", (word32)hmacSz, tmp);
-    LogHex(tmp, 0, hmacSz);
+    #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+        !defined(WOLFSSL_NO_FORCE_ZERO)
+        wc_ForceZero(tmp, sizeof(tmp));
+    #else
+        XMEMSET(tmp, 0, sizeof(tmp));
+    #endif
 #else
     throwNotCompiledInException(env);
 #endif

@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -29,6 +29,8 @@ import org.junit.runner.Description;
 
 import java.util.ArrayList;
 import java.math.BigInteger;
+import java.security.InvalidKeyException;
+import java.security.Key;
 import java.security.KeyFactory;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
@@ -37,8 +39,10 @@ import java.security.PrivateKey;
 import java.security.Provider;
 import java.security.PublicKey;
 import java.security.Security;
+import java.security.Signature;
 import java.security.spec.ECGenParameterSpec;
 import java.security.spec.ECParameterSpec;
+import java.security.spec.ECPoint;
 import java.security.spec.ECPrivateKeySpec;
 import java.security.spec.ECPublicKeySpec;
 import java.security.spec.InvalidKeySpecException;
@@ -46,12 +50,14 @@ import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.security.interfaces.ECPrivateKey;
 import java.security.interfaces.ECPublicKey;
+import javax.crypto.spec.SecretKeySpec;
 
 import org.junit.BeforeClass;
 import org.junit.Test;
 
 import com.wolfssl.provider.jce.WolfCryptProvider;
 import com.wolfssl.provider.jce.WolfCryptECParameterSpec;
+import com.wolfssl.provider.jce.WolfCryptECPublicKey;
 import com.wolfssl.wolfcrypt.FeatureDetect;
 import com.wolfssl.wolfcrypt.Ecc;
 import com.wolfssl.wolfcrypt.test.TimedTestWatcher;
@@ -177,6 +183,46 @@ public class WolfCryptECKeyFactoryTest {
         assertNotNull("KeyFactory should not be null", kf);
         assertEquals("Provider should be wolfJCE", "wolfJCE",
             kf.getProvider().getName());
+    }
+
+    @Test
+    public void testECKeyFactoryOidAlias() throws Exception {
+
+        if (!FeatureDetect.EccEnabled()) {
+            return;
+        }
+
+        /* Test that we can get an EC KeyFactory instance using the EC
+         * public key OID, in both plain and OID.-prefixed alias forms */
+        KeyFactory kf = KeyFactory.getInstance("1.2.840.10045.2.1", "wolfJCE");
+        assertNotNull("KeyFactory should not be null", kf);
+        assertEquals("Provider should be wolfJCE", "wolfJCE",
+            kf.getProvider().getName());
+
+        KeyFactory kfPrefixed = KeyFactory.getInstance(
+            "OID.1.2.840.10045.2.1", "wolfJCE");
+        assertNotNull("KeyFactory should not be null", kfPrefixed);
+        assertEquals("Provider should be wolfJCE", "wolfJCE",
+            kfPrefixed.getProvider().getName());
+
+        /* Verify OID-based KeyFactory can convert keys */
+        KeyPairGenerator kpg = KeyPairGenerator.getInstance("EC", "wolfJCE");
+        kpg.initialize(new ECGenParameterSpec("secp256r1"));
+        KeyPair kp = kpg.generateKeyPair();
+
+        PublicKey pubKey = kf.generatePublic(
+            new X509EncodedKeySpec(kp.getPublic().getEncoded()));
+        assertNotNull("Converted public key should not be null", pubKey);
+        assertTrue("Should be ECPublicKey", pubKey instanceof ECPublicKey);
+        assertEquals("Converted public key algorithm should be EC",
+            "EC", pubKey.getAlgorithm());
+
+        PrivateKey privKey = kf.generatePrivate(
+            new PKCS8EncodedKeySpec(kp.getPrivate().getEncoded()));
+        assertNotNull("Converted private key should not be null", privKey);
+        assertTrue("Should be ECPrivateKey", privKey instanceof ECPrivateKey);
+        assertEquals("Converted private key algorithm should be EC",
+            "EC", privKey.getAlgorithm());
     }
 
     @Test
@@ -315,6 +361,140 @@ public class WolfCryptECKeyFactoryTest {
              pubKey.getW(), convertedECKey.getW());
     }
 
+    /**
+     * Test that generatePublic() rejects ECPublicKeySpec points that are
+     * not valid points on the named curve.
+     */
+    @Test
+    public void testECPublicKeySpecRejectsInvalidPoint() throws Exception {
+
+        if (!FeatureDetect.EccEnabled()) {
+            return;
+        }
+
+        KeyPairGenerator kpg = KeyPairGenerator.getInstance("EC", "wolfJCE");
+        kpg.initialize(new ECGenParameterSpec("secp256r1"));
+        ECPublicKey pubKey = (ECPublicKey) kpg.generateKeyPair().getPublic();
+
+        ECParameterSpec params = pubKey.getParams();
+        BigInteger validX = pubKey.getW().getAffineX();
+        BigInteger validY = pubKey.getW().getAffineY();
+
+        KeyFactory kf = KeyFactory.getInstance("EC", "wolfJCE");
+
+        /* Unmodified point must still convert */
+        assertNotNull("Valid point should convert",
+            kf.generatePublic(new ECPublicKeySpec(
+                new ECPoint(validX, validY), params)));
+
+        /* Off-curve point sharing the X of a valid point */
+        try {
+            kf.generatePublic(new ECPublicKeySpec(
+                new ECPoint(validX, validY.add(BigInteger.ONE)), params));
+            fail("Off-curve point should be rejected");
+        } catch (InvalidKeySpecException e) {
+            /* expected */
+        }
+
+        /* Small off-curve point */
+        try {
+            kf.generatePublic(new ECPublicKeySpec(
+                new ECPoint(BigInteger.ONE, BigInteger.ONE), params));
+            fail("Off-curve point should be rejected");
+        } catch (InvalidKeySpecException e) {
+            /* expected */
+        }
+
+        /* All-zero point, off curve. ECPoint.POINT_INFINITY cannot be
+         * tested here, ECPublicKeySpec rejects it in its constructor. */
+        try {
+            kf.generatePublic(new ECPublicKeySpec(
+                new ECPoint(BigInteger.ZERO, BigInteger.ZERO), params));
+            fail("All-zero off-curve point should be rejected");
+        } catch (InvalidKeySpecException e) {
+            /* expected */
+        }
+    }
+
+    /**
+     * Test that the WolfCryptECPublicKey(ECPoint, ECParameterSpec)
+     * constructor rejects points not on the named curve.
+     */
+    @Test
+    public void testECPublicKeyConstructorRejectsInvalidPoint()
+        throws Exception {
+
+        if (!FeatureDetect.EccEnabled()) {
+            return;
+        }
+
+        KeyPairGenerator kpg = KeyPairGenerator.getInstance("EC", "wolfJCE");
+        kpg.initialize(new ECGenParameterSpec("secp256r1"));
+        ECPublicKey pubKey = (ECPublicKey) kpg.generateKeyPair().getPublic();
+
+        ECParameterSpec params = pubKey.getParams();
+        BigInteger validX = pubKey.getW().getAffineX();
+        BigInteger validY = pubKey.getW().getAffineY();
+
+        /* Unmodified point must still be accepted, and round trip */
+        WolfCryptECPublicKey valid =
+            new WolfCryptECPublicKey(pubKey.getW(), params);
+        assertEquals("Round trip should preserve the point",
+            pubKey.getW(), valid.getW());
+        assertArrayEquals("Round trip should preserve the encoding",
+            pubKey.getEncoded(), valid.getEncoded());
+
+        try {
+            new WolfCryptECPublicKey(
+                new ECPoint(validX, validY.add(BigInteger.ONE)), params);
+            fail("Off-curve point should be rejected");
+        } catch (IllegalArgumentException e) {
+            /* expected */
+        }
+
+        try {
+            new WolfCryptECPublicKey(
+                new ECPoint(BigInteger.ONE, BigInteger.ONE), params);
+            fail("Off-curve point should be rejected");
+        } catch (IllegalArgumentException e) {
+            /* expected */
+        }
+
+        /* Negative coordinate. Raw import reinterprets bytes unsigned, so
+         * this would otherwise import as validX and produce a key whose
+         * getW() disagrees with getEncoded(). */
+        BigInteger negX = validX.subtract(BigInteger.ONE.shiftLeft(256));
+        try {
+            new WolfCryptECPublicKey(new ECPoint(negX, validY), params);
+            fail("Negative coordinate should be rejected");
+        } catch (IllegalArgumentException e) {
+            /* expected */
+        }
+
+        /* Coordinate too large for the curve */
+        try {
+            new WolfCryptECPublicKey(
+                new ECPoint(validX.shiftLeft(64), validY), params);
+            fail("Oversized coordinate should be rejected");
+        } catch (IllegalArgumentException e) {
+            /* expected */
+        }
+
+        /* KeyFactory must reject the same inputs as the constructor */
+        KeyFactory kf = KeyFactory.getInstance("EC", "wolfJCE");
+        for (ECPoint bad : new ECPoint[] {
+                new ECPoint(negX, validY),
+                new ECPoint(validX.shiftLeft(64), validY),
+                new ECPoint(validX, validY.add(BigInteger.ONE)) }) {
+            try {
+                kf.generatePublic(new ECPublicKeySpec(bad, params));
+                fail("KeyFactory should reject what the constructor rejects");
+            } catch (InvalidKeySpecException e) {
+                /* expected */
+            }
+        }
+    }
+
     @Test
     public void testKeySpecExtraction() throws Exception {
 
@@ -388,6 +568,85 @@ public class WolfCryptECKeyFactoryTest {
             systemKP.getPrivate().getEncoded(), translatedPriv.getEncoded());
         assertArrayEquals("Public key encoded forms should match",
             systemKP.getPublic().getEncoded(), translatedPub.getEncoded());
+    }
+
+    @Test
+    public void testForeignPrivateKeyTranslation() throws Exception {
+
+        if (!FeatureDetect.EccEnabled()) {
+            return;
+        }
+
+        KeyFactory wolfKF = KeyFactory.getInstance("EC", "wolfJCE");
+        byte[] msg = "foreign EC key translation".getBytes();
+
+        /* Encodings differ after wolfCrypt re-encodes, compare S and interop */
+        if (Security.getProvider("SunEC") != null) {
+            for (String curve : new String[] {"secp256r1", "secp384r1",
+                    "secp521r1"}) {
+                KeyPairGenerator kpg =
+                    KeyPairGenerator.getInstance("EC", "SunEC");
+                kpg.initialize(new ECGenParameterSpec(curve));
+                KeyPair kp = kpg.generateKeyPair();
+
+                ECPrivateKey priv =
+                    (ECPrivateKey)wolfKF.translateKey(kp.getPrivate());
+                assertEquals(curve, ((ECPrivateKey)kp.getPrivate()).getS(),
+                    priv.getS());
+
+                Signature signer =
+                    Signature.getInstance("SHA256withECDSA", "wolfJCE");
+                signer.initSign(priv);
+                signer.update(msg);
+                Signature verifier =
+                    Signature.getInstance("SHA256withECDSA", "SunEC");
+                verifier.initVerify(kp.getPublic());
+                verifier.update(msg);
+                assertTrue(curve, verifier.verify(signer.sign()));
+            }
+        }
+
+        KeyPairGenerator kpg = KeyPairGenerator.getInstance("EC", "wolfJCE");
+        kpg.initialize(new ECGenParameterSpec("secp256r1"));
+        ECPrivateKey src = (ECPrivateKey)kpg.generateKeyPair().getPrivate();
+
+        String[] names = {"null key", "AES key", "null encoding",
+            "invalid encoding"};
+        Key[] bad = {null, new SecretKeySpec(new byte[16], "AES"),
+            foreignECPrivateKey(src, null),
+            foreignECPrivateKey(src, new byte[] {1, 2, 3})};
+
+        for (int i = 0; i < bad.length; i++) {
+            try {
+                wolfKF.translateKey(bad[i]);
+                fail("translateKey accepted " + names[i]);
+            } catch (InvalidKeyException e) {
+                /* expected */
+            }
+        }
+    }
+
+    private static ECPrivateKey foreignECPrivateKey(final ECPrivateKey src,
+        final byte[] encoded) {
+
+        return new ECPrivateKey() {
+            private static final long serialVersionUID = 1L;
+            public BigInteger getS() {
+                return src.getS();
+            }
+            public ECParameterSpec getParams() {
+                return src.getParams();
+            }
+            public String getAlgorithm() {
+                return "EC";
+            }
+            public String getFormat() {
+                return "PKCS#8";
+            }
+            public byte[] getEncoded() {
+                return encoded;
+            }
+        };
     }
 
     @Test

@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -47,6 +47,9 @@ public class WolfCryptASN1Util {
     static final byte ASN1_CONTEXT_SPECIFIC_1 = (byte)0xa1;
     static final byte ASN1_CONTEXT_SPECIFIC_2 = (byte)0xa2;
     static final byte ASN1_CONTEXT_SPECIFIC_3 = (byte)0xa3;
+
+    /* ASN.1 Context-Specific Tags (Primitive) */
+    static final byte ASN1_CONTEXT_SPECIFIC_0_PRIMITIVE = (byte)0x80;
 
     /* Hash Algorithm OIDs. No tag/length, just encoded value. */
     private static final byte[] OID_SHA1 =
@@ -411,8 +414,9 @@ public class WolfCryptASN1Util {
      *
      * @return decoded length value
      *
-     * @throws IllegalArgumentException if data is null or index is invalid
-     * @throws ArrayIndexOutOfBoundsException if data is too short
+     * @throws IllegalArgumentException if data is null, index is invalid,
+     *         the length uses more than 4 bytes, or the encoded length
+     *         extends beyond the available data
      */
     public static int getDERLength(byte[] data, int idx)
         throws IllegalArgumentException {
@@ -429,15 +433,38 @@ public class WolfCryptASN1Util {
         len = data[idx] & 0xFF;
 
         if ((len & 0x80) == 0) {
-            /* Short form */
+            /* Short form, content must fit in the buffer */
+            if (len > data.length - (idx + 1)) {
+                throw new IllegalArgumentException(
+                    "DER length exceeds available data");
+            }
             return len;
         }
 
         /* Long form */
         numBytes = len & 0x7F;
+
+        if (numBytes == 0) {
+            throw new IllegalArgumentException(
+                "Indefinite length encoding not supported");
+        }
+        if (numBytes > 4) {
+            throw new IllegalArgumentException("DER length too large");
+        }
+        if (idx + 1 + numBytes > data.length) {
+            throw new IllegalArgumentException(
+                "DER length bytes extend beyond data");
+        }
+
         result = 0;
         for (int i = 0; i < numBytes; i++) {
             result = (result << 8) | (data[idx + 1 + i] & 0xFF);
+        }
+
+        /* Reject a negative length or content extending beyond the buffer */
+        if (result < 0 || result > data.length - (idx + 1 + numBytes)) {
+            throw new IllegalArgumentException(
+                "DER length exceeds available data");
         }
 
         return result;
@@ -618,7 +645,7 @@ public class WolfCryptASN1Util {
 
         if ((firstByte & 0x80) == 0) {
             /* Short form */
-            return new int[] {firstByte, offset};
+            length = firstByte;
         }
         else {
             /* Long form */
@@ -642,9 +669,15 @@ public class WolfCryptASN1Util {
             for (int i = 0; i < numBytes; i++) {
                 length = (length << 8) | (data[offset++] & 0xff);
             }
-
-            return new int[] {length, offset};
         }
+
+        /* Reject negative length or content extending beyond buffer */
+        if (length < 0 || length > data.length - offset) {
+            throw new IllegalArgumentException(
+                "Invalid DER length: exceeds available data");
+        }
+
+        return new int[] {length, offset};
     }
 
     /**

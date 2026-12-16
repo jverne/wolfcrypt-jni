@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -24,28 +24,31 @@ package com.wolfssl.provider.jce;
 import java.util.Date;
 import java.util.Enumeration;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
+import java.io.EOFException;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.security.Key;
+import java.security.KeyFactory;
 import java.security.KeyStoreSpi;
 import java.security.PrivateKey;
+import java.security.PublicKey;
 import java.security.SecureRandom;
-import java.security.KeyFactory;
 import java.security.Security;
 import java.security.NoSuchAlgorithmException;
 import java.security.UnrecoverableKeyException;
+import java.security.spec.PKCS8EncodedKeySpec;
+import java.security.spec.InvalidKeySpecException;
 import java.security.KeyStoreException;
 import java.security.NoSuchProviderException;
 import java.security.InvalidKeyException;
 import java.security.InvalidAlgorithmParameterException;
-import java.security.spec.PKCS8EncodedKeySpec;
-import java.security.spec.InvalidKeySpecException;
 import java.security.cert.Certificate;
 import java.security.cert.X509Certificate;
 import java.security.cert.CertificateFactory;
@@ -68,6 +71,9 @@ import javax.security.auth.DestroyFailedException;
 
 import com.wolfssl.wolfcrypt.Asn;
 import com.wolfssl.wolfcrypt.Aes;
+import com.wolfssl.wolfcrypt.FeatureDetect;
+import com.wolfssl.wolfcrypt.MlDsa;
+import com.wolfssl.wolfcrypt.SlhDsa;
 import com.wolfssl.wolfcrypt.Pwdbased;
 import com.wolfssl.wolfcrypt.WolfCrypt;
 import com.wolfssl.wolfcrypt.WolfSSLCertManager;
@@ -88,6 +94,8 @@ import com.wolfssl.wolfcrypt.WolfCryptException;
  *        + Salt size = 16 bytes, Iteration count = 210,000
  *        + Iterations can be customized using wolfjce.wks.iterationCount
  *          Security property in a java.security file
+ *        + Max iterations accepted when loading can be customized using
+ *          wolfjce.wks.maxIterations (default 10,000,000)
  *
  *   2. AES-CBC encrypts the private key using derived password
  *        + IV length = 16 bytes
@@ -110,42 +118,48 @@ import com.wolfssl.wolfcrypt.WolfCryptException;
  *     [WKSPrivateKey]
  *       entryId                         (int / 1)
  *       alias                           (UTF String)
- *       creationDate.getTime()          (long)
- *       kdfSalt.length                  (int)
- *       kdfSalt                         (byte[])
- *       kdfIterations                   (int)
- *       iv.length                       (int)
- *       iv                              (byte[])
- *       encryptedKey.length             (int)
- *       encryptedKey                    (byte[])
- *       chain.length                    (int)
- *       FOR EACH CERT:
- *         chain[i].getType()            (UTF String)
- *         chain[i].getEncoded().length  (int)
- *         chain[i].getEncoced()         (byte[])
- *       hmac.length                     (int)
- *       hmac (HMAC-SHA512)              (byte[])
+ *       encodedEntry.length             (int)
+ *       encodedEntry                    (byte[]), containing:
+ *         creationDate.getTime()        (long)
+ *         kdfSalt.length                (int)
+ *         kdfSalt                       (byte[])
+ *         kdfIterations                 (int)
+ *         iv.length                     (int)
+ *         iv                            (byte[])
+ *         encryptedKey.length           (int)
+ *         encryptedKey                  (byte[])
+ *         chain.length                  (int)
+ *         FOR EACH CERT:
+ *           chain[i].getType()          (UTF String)
+ *           chain[i].getEncoded().length (int)
+ *           chain[i].getEncoded()       (byte[])
+ *         hmac.length                   (int)
+ *         hmac (HMAC-SHA512)            (byte[])
  *     [WKSSecretKey]
  *       entryId                         (int / 3)
  *       alias                           (UTF String)
- *       creationDate.getTime()          (long)
- *       key.getAlgorithm()              (UTF String)
- *       kdfSalt.length                  (int)
- *       kdfIterations                   (int)
- *       kdfSalt                         (byte[])
- *       iv.length                       (int)
- *       iv                              (byte[])
- *       encryptedKey.length             (int)
- *       encryptedKey                    (byte[])
- *       hmac.length                     (int)
- *       hmac (HMAC-SHA512)              (byte[])
+ *       encodedEntry.length             (int)
+ *       encodedEntry                    (byte[]), containing:
+ *         creationDate.getTime()        (long)
+ *         key.getAlgorithm()            (UTF String)
+ *         kdfSalt.length                (int)
+ *         kdfSalt                       (byte[])
+ *         kdfIterations                 (int)
+ *         iv.length                     (int)
+ *         iv                            (byte[])
+ *         encryptedKey.length           (int)
+ *         encryptedKey                  (byte[])
+ *         hmac.length                   (int)
+ *         hmac (HMAC-SHA512)            (byte[])
  *     [WKSCertificate]
  *       entryId                         (int / 2)
  *       alias                           (UTF String)
- *       creationDate.getTime()          (long)
- *       cert.getType()                  (UTF String)
- *       cert.getEncoded().length        (int)
- *       cert.getEncoced()               (byte[])
+ *       encodedEntry.length             (int)
+ *       encodedEntry                    (byte[]), containing:
+ *         creationDate.getTime()        (long)
+ *         cert.getType()                (UTF String)
+ *         cert.getEncoded().length      (int)
+ *         cert.getEncoded()             (byte[])
  *   HMAC PBKDF2 salt length             int
  *   HMAC PBKDF2 salt                    (byte[])
  *   HMAC PBKDF2 iterations              int
@@ -199,12 +213,17 @@ public class WolfSSLKeyStore extends KeyStoreSpi {
      *     600,000 iterations to match OWASP recommendations). Iterations
      *     can be customized using Java Security property
      *     'wolfjce.wks.iterationCount' in java.security. Minimum iterations
-     *     allowed is 10,000.
+     *     allowed is 10,000, maximum is 10,000,000.
+     *   [max iterations]: iterations accepted when loading a KeyStore are
+     *     capped at 10,000,000, override using Java Security property
+     *     'wolfjce.wks.maxIterations'.
      *   [type]: SHA-512 (WolfCrypt.WC_HASH_TYPE_SHA512) */
     private static final int WKS_PBKDF2_SALT_SIZE = 16;
     private static final int WKS_PBKDF2_MIN_ITERATIONS = 10000;
     private static final int WKS_PBKDF2_DEFAULT_ITERATIONS = 210000;
     private static final int WKS_PBKDF2_ITERATION_COUNT;
+    private static final int WKS_PBKDF2_DEFAULT_MAX_ITERATIONS = 10000000;
+    private static final int WKS_PBKDF2_MAX_ITERATIONS;
     private static final int WKS_PBKDF2_TYPE = WolfCrypt.WC_HASH_TYPE_SHA512;
 
     /* AES-CBC parameters (bytes) */
@@ -220,6 +239,11 @@ public class WolfSSLKeyStore extends KeyStoreSpi {
      * property in java.security file */
     private static final int WKS_DEFAULT_MAX_CHAIN_COUNT = 100;
     private static final int WKS_MAX_CHAIN_COUNT;
+
+    /* Max encoded entry size in bytes, configurable via
+     * 'wolfjce.wks.maxEntrySize' Security property */
+    private static final int WKS_DEFAULT_MAX_ENTRY_SIZE = 10 * 1024 * 1024;
+    private static final int WKS_MAX_ENTRY_SIZE;
 
     /* WKS magic number, used when storing KeyStore to OutputStream */
     private static final int WKS_MAGIC_NUMBER = 7;
@@ -337,9 +361,13 @@ public class WolfSSLKeyStore extends KeyStoreSpi {
 
     static {
         int iCount = WKS_PBKDF2_DEFAULT_ITERATIONS;
+        int mIter = WKS_PBKDF2_DEFAULT_MAX_ITERATIONS;
         int cLength = WKS_DEFAULT_MAX_CHAIN_COUNT;
+        int eLength = WKS_DEFAULT_MAX_ENTRY_SIZE;
         String iterations = null;
+        String maxIterations = null;
         String chainCount = null;
+        String entrySize = null;
 
         /* Set PBKDF2 iteration count, using default or one set by
          * user in 'wolfjce.wks.iterationCount' Security property in
@@ -354,6 +382,13 @@ public class WolfSSLKeyStore extends KeyStoreSpi {
                         ")");
                     iCount = WKS_PBKDF2_DEFAULT_ITERATIONS;
                 }
+                else if (iCount > WKS_PBKDF2_DEFAULT_MAX_ITERATIONS) {
+                    /* keep stores loadable by readers using the default max */
+                    log("wolfjce.wks.iterationCount (" + iCount + ") higher " +
+                        "than max allowed (" +
+                        WKS_PBKDF2_DEFAULT_MAX_ITERATIONS + "), using max");
+                    iCount = WKS_PBKDF2_DEFAULT_MAX_ITERATIONS;
+                }
 
             } catch (NumberFormatException e) {
                 /* Error parsing property, fall back to default */
@@ -364,6 +399,35 @@ public class WolfSSLKeyStore extends KeyStoreSpi {
 
         log("setting PBKDF2 iterations: " + iCount);
         WKS_PBKDF2_ITERATION_COUNT = iCount;
+
+        /* Set max PBKDF2 iteration count accepted when loading a WKS.
+         * Override with 'wolfjce.wks.maxIterations' Security property. */
+        maxIterations = Security.getProperty("wolfjce.wks.maxIterations");
+        if (maxIterations != null && !maxIterations.isEmpty()) {
+            try {
+                mIter = Integer.parseInt(maxIterations);
+                if (mIter < WKS_PBKDF2_MIN_ITERATIONS) {
+                    log("wolfjce.wks.maxIterations (" + mIter + ") lower " +
+                        "than min allowed (" + WKS_PBKDF2_MIN_ITERATIONS +
+                        "), using default");
+                    mIter = WKS_PBKDF2_DEFAULT_MAX_ITERATIONS;
+                }
+            } catch (NumberFormatException e) {
+                /* Error parsing property, fall back to default */
+                log("error parsing wolfjce.wks.maxIterations property, " +
+                    "using default instead");
+            }
+        }
+
+        /* Don't accept a smaller iteration count than we can write */
+        if (mIter < iCount) {
+            log("wolfjce.wks.maxIterations (" + mIter + ") lower than " +
+                "iteration count (" + iCount + "), raising to match");
+            mIter = iCount;
+        }
+
+        log("setting max PBKDF2 iterations: " + mIter);
+        WKS_PBKDF2_MAX_ITERATIONS = mIter;
 
         /* Set max certificate chain length limitation, using default or one
          * set with `wolfjce.wks.maxCertChainLength` Security property in
@@ -386,6 +450,27 @@ public class WolfSSLKeyStore extends KeyStoreSpi {
 
         log("setting max cert chain length: " + cLength);
         WKS_MAX_CHAIN_COUNT = cLength;
+
+        /* Set max encoded entry size limit, using default or one set with
+         * `wolfjce.wks.maxEntrySize` Security property */
+        entrySize = Security.getProperty("wolfjce.wks.maxEntrySize");
+        if (entrySize != null && !entrySize.isEmpty()) {
+            try {
+                eLength = Integer.parseInt(entrySize);
+                if (eLength <= 0) {
+                    log("wolfjce.wks.maxEntrySize (" + eLength +
+                        ") lower than 0, using default");
+                    eLength = WKS_DEFAULT_MAX_ENTRY_SIZE;
+                }
+            } catch (NumberFormatException e) {
+                /* Error parsing property, fall back to default */
+                log("error parsing wolfjce.wks.maxEntrySize property, " +
+                    "using default instead");
+            }
+        }
+
+        log("setting max entry size: " + eLength);
+        WKS_MAX_ENTRY_SIZE = eLength;
     }
 
     /**
@@ -418,7 +503,7 @@ public class WolfSSLKeyStore extends KeyStoreSpi {
     /**
      * Cleanup method to wipe KEK cache when KeyStore is garbage collected.
      */
-    @SuppressWarnings("deprecation")
+    @SuppressWarnings({"deprecation", "removal"})
     @Override
     protected void finalize() throws Throwable {
         try {
@@ -855,6 +940,7 @@ public class WolfSSLKeyStore extends KeyStoreSpi {
         byte[] salt, int iterations, int kLen) throws KeyStoreException {
 
         byte[] kek = null;
+        byte[] passBytes = null;
 
         if (pass == null || pass.length == 0 || salt == null ||
             salt.length == 0 || iterations <= 0 || kLen <= 0) {
@@ -863,9 +949,9 @@ public class WolfSSLKeyStore extends KeyStoreSpi {
         }
 
         try {
-            kek = Pwdbased.PBKDF2(
-                WolfCryptSecretKeyFactory.passwordToByteArray(pass),
-                salt, iterations, kLen, WKS_PBKDF2_TYPE);
+            passBytes = WolfCryptSecretKeyFactory.passwordToByteArray(pass);
+            kek = Pwdbased.PBKDF2(passBytes, salt, iterations, kLen,
+                WKS_PBKDF2_TYPE);
 
             if (kek == null) {
                 throw new KeyStoreException(
@@ -877,6 +963,11 @@ public class WolfSSLKeyStore extends KeyStoreSpi {
                 Arrays.fill(kek, (byte)0);
             }
             throw new KeyStoreException(e);
+
+        } finally {
+            if (passBytes != null) {
+                Arrays.fill(passBytes, (byte)0);
+            }
         }
 
         return kek;
@@ -1123,6 +1214,7 @@ public class WolfSSLKeyStore extends KeyStoreSpi {
         PrivateKey pKey = null;
         PKCS8EncodedKeySpec p8Spec = null;
         KeyFactory keyFact = null;
+        KeyFactory retryFact = null;
 
         SecretKey sKey = null;
 
@@ -1147,35 +1239,84 @@ public class WolfSSLKeyStore extends KeyStoreSpi {
 
                 p8Spec = new PKCS8EncodedKeySpec(plainKey);
 
-                algoId = Asn.getPkcs8AlgoID(plainKey);
-                if (algoId == 0) {
-                    throw new UnrecoverableKeyException(
-                        "Unable to parse PKCS#8 algorithm ID from " +
-                        "unprotected key");
+                try {
+                    algoId = Asn.getPkcs8AlgoID(plainKey);
+                } catch (WolfCryptException wce) {
+                    /* Reset to zero for possible ML-DSA PKCS#8 fallback below.
+                     * Older wolfSSL can throw ASN_PARSE_E from
+                     * ToTraditional_ex() */
+                    algoId = 0;
                 }
 
+                /* Prefer wolfJCE KeyFactory by name for RSA/EC, fall back to
+                 * default Provider lookup in builds where wolfJCE does not
+                 * register that KeyFactory (e.g. KeyFactory.RSA when
+                 * !WOLFSSL_PUBLIC_MP). No KeyFactory.RSASSA-PSS in wolfJCE
+                 * yet, so PSS keeps default lookup. */
                 if (algoId == Asn.RSAk) {
-                    keyFact = KeyFactory.getInstance("RSA");
+                    keyFact = WolfCryptUtil.getKeyFactoryPreferWolfJCE("RSA");
                 } else if (algoId == Asn.RSAPSSk) {
                     keyFact = KeyFactory.getInstance("RSASSA-PSS");
                 } else if (algoId == Asn.ECDSAk) {
-                    keyFact = KeyFactory.getInstance("EC");
+                    keyFact = WolfCryptUtil.getKeyFactoryPreferWolfJCE("EC");
+                } else if (algoId == Asn.ED25519k) {
+                    keyFact =
+                        WolfCryptUtil.getKeyFactoryPreferWolfJCE("Ed25519");
+                } else if (algoId == Asn.ED448k) {
+                    keyFact =
+                        WolfCryptUtil.getKeyFactoryPreferWolfJCE("Ed448");
+                } else if (isMlDsaAlgoId(algoId)) {
+                    keyFact = getMlDsaKeyFactory();
+                } else if (isSlhDsaAlgoId(algoId)) {
+                    keyFact = getSlhDsaKeyFactory();
+                } else if (algoId == 0 && (FeatureDetect.MlDsaEnabled() ||
+                    FeatureDetect.SlhDsaEnabled())) {
+                    /* Fallback for older native wolfSSL, getPkcs8AlgoID
+                     * returned 0 because native ToTraditional_ex() did not
+                     * recognize ML-DSA or SLH-DSA OIDs. Let the PQC KeyFactory
+                     * validate, generatePrivate() below throws for non-matching
+                     * DER (avoids a redundant pre-parse of the same PKCS#8).
+                     * Try ML-DSA first, then retry with SLH-DSA below if that
+                     * rejects the encoding. */
+                    log("using PQC KeyFactory fallback for older " +
+                        "native wolfSSL");
+                    if (FeatureDetect.MlDsaEnabled()) {
+                        keyFact = getMlDsaKeyFactory();
+                        if (FeatureDetect.SlhDsaEnabled()) {
+                            retryFact = getSlhDsaKeyFactory();
+                        }
+                    } else {
+                        keyFact = getSlhDsaKeyFactory();
+                    }
                 } else {
                     throw new NoSuchAlgorithmException(
-                        "Only RSA, RSASSA-PSS, and EC private key " +
-                        "encoding supported: " + algoId);
+                        "Only RSA, RSASSA-PSS, EC, Ed25519, Ed448, ML-DSA, " +
+                        "and SLH-DSA private key encoding supported: " +
+                        algoId);
                 }
 
                 try {
                     pKey = keyFact.generatePrivate(p8Spec);
-                    if (pKey == null) {
-                        throw new UnrecoverableKeyException(
-                            "Error generating PrivateKey from " +
-                            "PKCS8EncodedKeySpec");
-                    }
                 } catch (InvalidKeySpecException e) {
+                    if (retryFact == null) {
+                        throw newUnrecoverableKeyException(
+                            "Invalid key spec for KeyFactory", e);
+                    }
+                    /* ML-DSA KeyFactory rejected DER, try SLH-DSA */
+                    try {
+                        pKey = retryFact.generatePrivate(p8Spec);
+                    } catch (InvalidKeySpecException e2) {
+                        /* Keep the ML-DSA rejection visible alongside the
+                         * SLH-DSA one from the retry */
+                        e2.addSuppressed(e);
+                        throw newUnrecoverableKeyException(
+                            "Invalid key spec for KeyFactory", e2);
+                    }
+                }
+                if (pKey == null) {
                     throw new UnrecoverableKeyException(
-                        "Invalid key spec for KeyFactory");
+                        "Error generating PrivateKey from " +
+                        "PKCS8EncodedKeySpec");
                 }
             }
             else if (entry instanceof WKSSecretKey) {
@@ -1186,6 +1327,8 @@ public class WolfSSLKeyStore extends KeyStoreSpi {
                 sKey = new SecretKeySpec(plainKey, sk.keyAlgo);
             }
 
+        } catch (WolfCryptException wce) {
+            throw new UnrecoverableKeyException("Error getting key: " + wce);
         } finally {
             if (plainKey != null) {
                 Arrays.fill(plainKey, (byte)0);
@@ -1398,17 +1541,17 @@ public class WolfSSLKeyStore extends KeyStoreSpi {
             }
 
             try {
-                for (i = chain.length-2; i > 0; i--) {
+                for (i = chain.length-2; i >= 0; i--) {
                     encodedCert = chain[i].getEncoded();
                     /* Verify chain cert first against loaded CAs */
                     cm.CertManagerVerifyBuffer(encodedCert, encodedCert.length,
                         WolfCrypt.SSL_FILETYPE_ASN1);
 
                     if (i > 0) {
-                        /* If verification passes, load as trusted */
+                        /* If verification passes, load as trusted, the
+                         * leaf is only verified */
                         cm.CertManagerLoadCABuffer(encodedCert,
-                            encodedCert.length,
-                            WolfCrypt.SSL_FILETYPE_ASN1);
+                            encodedCert.length, WolfCrypt.SSL_FILETYPE_ASN1);
                     }
                 }
             } catch (WolfCryptException | CertificateEncodingException e) {
@@ -1459,12 +1602,417 @@ public class WolfSSLKeyStore extends KeyStoreSpi {
         if (pkcs8Key == null || pkcs8Key.length == 0) {
             throw new KeyStoreException("Bad PrivateKey PKCS#8 encoding");
         }
-
-        match = X509CheckPrivateKey(derCert, pkcs8Key);
-        if (!match) {
-            throw new KeyStoreException("X509Certificate does not match " +
-                "provided private key");
+        try {
+            match = X509CheckPrivateKey(derCert, pkcs8Key);
+            if (!match && isMlDsaAlgorithmName(key.getAlgorithm())) {
+                /* Older native wolfSSL versions could return NULL from
+                 * EVP_PKCS82PKEY(), causing X509CheckPrivateKey() to return
+                 * false even when cert and key do match. Fall back to Java
+                 * match using MlDsa JNI (derive SPKI from private key and
+                 * compare to the cert encoded SubjectPublicKeyInfo. */
+                log("X509CheckPrivateKey returned false for ML-DSA key, " +
+                    "trying Java-side match");
+                match = mlDsaCertMatchesPrivateKey(cert, pkcs8Key);
+            }
+            if (!match && isSlhDsaAlgorithmName(key.getAlgorithm())) {
+                /* Native X509CheckPrivateKey() / EVP_PKCS82PKEY() cannot
+                 * handle SLH-DSA, fall back to a Java-side match. */
+                log("X509CheckPrivateKey returned false for SLH-DSA key, " +
+                    "trying Java-side match");
+                match = slhDsaCertMatchesPrivateKey(cert, pkcs8Key);
+            }
+            if (!match && isEdDSAAlgorithmName(key.getAlgorithm())) {
+                /* Native OpenSSL-compat builds without Ed25519/Ed448 in
+                 * EVP_PKCS82PKEY() return false, fall back to a Java-side
+                 * match through the wolfJCE EdDSA key classes. */
+                log("X509CheckPrivateKey returned false for EdDSA key, " +
+                    "trying Java-side match");
+                match = edDsaCertMatchesPrivateKey(cert, pkcs8Key);
+            }
+            if (!match) {
+                throw new KeyStoreException("X509Certificate does not match " +
+                    "provided private key");
+            }
+        } finally {
+            Arrays.fill(pkcs8Key, (byte)0);
         }
+    }
+
+    /**
+     * Java fallback for cert/private key match when native
+     * {@code X509CheckPrivateKey} can't handle ML-DSA (older native wolfSSL,
+     * wolfSSL_EVP_PKCS82PKEY() returns NULL for ML-DSA OIDs).
+     *
+     * <p>Imports the PKCS#8 private into a wolfJCE MlDsa, exports the derived
+     * public as X.509 SubjectPublicKeyInfo DER, and compares bytes against the
+     * cert's public key encoding. ML-DSA SPKI DER is canonical, so byte
+     * equality is safe.</p>
+     */
+    private boolean mlDsaCertMatchesPrivateKey(X509Certificate cert,
+        byte[] pkcs8Key) {
+
+        PublicKey certPub = null;
+        MlDsa key = null;
+        byte[] certSpki = null;
+        byte[] derivedSpki = null;
+
+        if (!FeatureDetect.MlDsaEnabled()) {
+            return false;
+        }
+
+        certPub = cert.getPublicKey();
+        if (certPub == null ||
+            !isMlDsaAlgorithmName(certPub.getAlgorithm())) {
+            return false;
+        }
+
+        certSpki = certPub.getEncoded();
+        if (certSpki == null) {
+            return false;
+        }
+
+        /* Remove NULL AlgorithmIdentifier (JDK re-encoding) if present */
+        certSpki = WolfCryptSpkiUtil.stripNullAlgIdParams(certSpki);
+
+        try {
+            try {
+                /* Level auto-detected from PKCS#8 DER. */
+                key = new MlDsa();
+                key.importPrivateKeyDer(pkcs8Key);
+            }
+            catch (WolfCryptException e) {
+                /* Older native wolfSSL pre PR 10310 without auto-detect.
+                 * Derive level explicitly (try each FIPS 204 level internally),
+                 * then import with that level. */
+                if (key != null) {
+                    key.releaseNativeStruct();
+                    key = null;
+                }
+                key = new MlDsa(
+                    MlDsa.parseAndValidateMlDsaPrivateKeyDer(pkcs8Key));
+                key.importPrivateKeyDer(pkcs8Key);
+            }
+            derivedSpki = key.exportPublicKeyDer(true);
+            return Arrays.equals(certSpki, derivedSpki);
+        }
+        catch (WolfCryptException e) {
+            return false;
+        }
+        finally {
+            if (key != null) {
+                key.releaseNativeStruct();
+            }
+        }
+    }
+
+    /**
+     * Check if algorithm name identifies EdDSA (Ed25519 / Ed448).
+     *
+     * @param algo algorithm name from Key.getAlgorithm(), may be null
+     *
+     * @return true if the name identifies an EdDSA key, otherwise false
+     */
+    private static boolean isEdDSAAlgorithmName(String algo) {
+
+        if (algo == null) {
+            return false;
+        }
+
+        return algo.equalsIgnoreCase("EdDSA") ||
+               algo.equalsIgnoreCase("Ed25519") ||
+               algo.equalsIgnoreCase("Ed448") ||
+               algo.equals("1.3.101.112") ||
+               algo.equals("1.3.101.113");
+    }
+
+    /**
+     * Java fallback for cert/private key match for Ed25519 / Ed448 keys.
+     *
+     * <p>Decodes the PKCS#8 through the wolfJCE EdDSA private key (which
+     * derives the public key natively) and the certificate's
+     * SubjectPublicKeyInfo down to the raw RFC 8032 public key, then compares
+     * the two raw keys. That is immune to AlgorithmIdentifier encoding
+     * differences in the certificate.</p>
+     *
+     * @param cert the X.509 certificate to match
+     * @param pkcs8Key PKCS#8 DER of the private key
+     *
+     * @return true if the certificate public key matches the private key
+     */
+    private boolean edDsaCertMatchesPrivateKey(X509Certificate cert,
+        byte[] pkcs8Key) {
+
+        PublicKey certPub = null;
+        byte[] certSpki = null;
+        WolfCryptEdDSAPrivateKey priv = null;
+
+        if (!FeatureDetect.Ed25519Enabled() && !FeatureDetect.Ed448Enabled()) {
+            return false;
+        }
+
+        certPub = cert.getPublicKey();
+        if (certPub == null || !isEdDSAAlgorithmName(certPub.getAlgorithm())) {
+            return false;
+        }
+
+        certSpki = certPub.getEncoded();
+        if (certSpki == null) {
+            return false;
+        }
+        /* Remove NULL AlgorithmIdentifier (JDK re-encoding) if present */
+        certSpki = WolfCryptSpkiUtil.stripNullAlgIdParams(certSpki);
+
+        try {
+            priv = new WolfCryptEdDSAPrivateKey(pkcs8Key);
+            /* compare the raw public keys, immune to AlgorithmIdentifier
+             * encoding differences in the certificate */
+            return MessageDigest.isEqual(
+                priv.curve().decodeSpki(certSpki)[0], priv.getRawPublicKey());
+        }
+        catch (IllegalArgumentException e) {
+            return false;
+        }
+        finally {
+            if (priv != null) {
+                priv.destroy();
+            }
+        }
+    }
+
+    /**
+     * Check if a JCA algorithm name identifies ML-DSA.
+     *
+     * Accepts the family name, the FIPS 204 parameter-set names, and the
+     * raw OID strings that pre-JDK-24 CertificateFactory implementations
+     * return from getAlgorithm() for algorithms they do not recognize.
+     *
+     * @param algo algorithm name from Key.getAlgorithm(), may be null
+     *
+     * @return true if the name identifies an ML-DSA key, otherwise false
+     */
+    private static boolean isMlDsaAlgorithmName(String algo) {
+
+        if (algo == null) {
+            return false;
+        }
+
+        return algo.equalsIgnoreCase("ML-DSA") ||
+               algo.equalsIgnoreCase("ML-DSA-44") ||
+               algo.equalsIgnoreCase("ML-DSA-65") ||
+               algo.equalsIgnoreCase("ML-DSA-87") ||
+               algo.equals("2.16.840.1.101.3.4.3.17") ||
+               algo.equals("2.16.840.1.101.3.4.3.18") ||
+               algo.equals("2.16.840.1.101.3.4.3.19");
+    }
+
+    /**
+     * Get a KeyFactory for ML-DSA, preferring the wolfJCE provider.
+     *
+     * ML-DSA PKCS#8 produced by native wolfCrypt wc_Dilithium_KeyToDer()
+     * currently uses a version 1 encoding with a bundled publicKey
+     * attribute, which the JDK 24+ SunJCE strict PKCS#8 parser rejects
+     * ("publicKey seen in v1"). A generic KeyFactory.getInstance() lookup
+     * can therefore resolve to a provider unable to parse keys stored by
+     * this KeyStore when wolfJCE is not the highest-priority provider.
+     * Prefer wolfJCE explicitly and fall back to a generic lookup when
+     * wolfJCE is not registered by name in the Security provider list.
+     *
+     * @return KeyFactory for ML-DSA
+     *
+     * @throws NoSuchAlgorithmException if no provider supports ML-DSA
+     */
+    private static KeyFactory getMlDsaKeyFactory()
+        throws NoSuchAlgorithmException {
+
+        try {
+            return KeyFactory.getInstance("ML-DSA", "wolfJCE");
+        } catch (NoSuchProviderException | NoSuchAlgorithmException e) {
+            /* wolfJCE not registered by name (or built without ML-DSA) */
+            return KeyFactory.getInstance("ML-DSA");
+        }
+    }
+
+    /**
+     * Java fallback for cert/private key match when native wolfSSL
+     * {@code X509CheckPrivateKey} can't handle SLH-DSA.
+     *
+     * <p>Imports the PKCS#8 private into a wolfJCE SlhDsa, exports the derived
+     * public as X.509 SubjectPublicKeyInfo DER, and compares bytes against the
+     * cert's public key encoding. SLH-DSA SPKI DER is canonical, so byte
+     * equality is safe.</p>
+     *
+     * @param cert the X.509 certificate to match
+     * @param pkcs8Key the PKCS#8-encoded SLH-DSA private key
+     *
+     * @return true if the cert's public key matches the private key
+     */
+    private boolean slhDsaCertMatchesPrivateKey(X509Certificate cert,
+        byte[] pkcs8Key) {
+
+        PublicKey certPub = null;
+        SlhDsa key = null;
+        byte[] certSpki = null;
+        byte[] derivedSpki = null;
+
+        if (!FeatureDetect.SlhDsaEnabled()) {
+            return false;
+        }
+
+        certPub = cert.getPublicKey();
+        if (certPub == null || !isSlhDsaAlgorithmName(certPub.getAlgorithm())) {
+            return false;
+        }
+
+        certSpki = certPub.getEncoded();
+        if (certSpki == null) {
+            return false;
+        }
+
+        /* Remove NULL AlgorithmIdentifier (JDK re-encoding) if present */
+        certSpki = WolfCryptSpkiUtil.stripNullAlgIdParams(certSpki);
+
+        try {
+            /* Parameter set auto-detected from the PKCS#8 OID. */
+            key = new SlhDsa();
+            key.importPrivateKeyDer(pkcs8Key);
+            derivedSpki = key.exportPublicKeyDer(true);
+
+            return Arrays.equals(certSpki, derivedSpki);
+        }
+        catch (WolfCryptException e) {
+            return false;
+        }
+        finally {
+            if (key != null) {
+                key.releaseNativeStruct();
+            }
+        }
+    }
+
+    /**
+     * Check if a JCA algorithm name identifies SLH-DSA.
+     *
+     * Accepts the generic name, the FIPS 205 parameter-set names, and the
+     * raw OID strings that CertificateFactory implementations may return
+     * from getAlgorithm() for algorithms they do not recognize.
+     *
+     * @param algo algorithm name from Key.getAlgorithm(), may be null
+     *
+     * @return true if the name identifies an SLH-DSA key, otherwise false
+     */
+    private static boolean isSlhDsaAlgorithmName(String algo) {
+
+        if (algo == null) {
+            return false;
+        }
+
+        if (algo.equalsIgnoreCase("SLH-DSA")) {
+            return true;
+        }
+
+        /* Per-set names SLH-DSA-SHA2-* and SLH-DSA-SHAKE-*. */
+        if (algo.regionMatches(true, 0, "SLH-DSA-", 0, 8)) {
+            return true;
+        }
+
+        /* OID aliases 2.16.840.1.101.3.4.3.20 - .31. */
+        if (algo.startsWith("2.16.840.1.101.3.4.3.")) {
+            try {
+                int last = Integer.parseInt(
+                    algo.substring("2.16.840.1.101.3.4.3.".length()));
+                return last >= 20 && last <= 31;
+            } catch (NumberFormatException e) {
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Get a KeyFactory for SLH-DSA, preferring the wolfJCE provider.
+     *
+     * @return KeyFactory for SLH-DSA
+     *
+     * @throws NoSuchAlgorithmException if no provider supports SLH-DSA
+     */
+    private static KeyFactory getSlhDsaKeyFactory()
+        throws NoSuchAlgorithmException {
+
+        try {
+            return KeyFactory.getInstance("SLH-DSA", "wolfJCE");
+        } catch (NoSuchProviderException | NoSuchAlgorithmException e) {
+            /* wolfJCE not registered by name (or built without SLH-DSA) */
+            return KeyFactory.getInstance("SLH-DSA");
+        }
+    }
+
+    /**
+     * Create an UnrecoverableKeyException with a cause attached.
+     * UnrecoverableKeyException has no (String, Throwable) constructor,
+     * so the cause is chained via initCause().
+     *
+     * @param msg exception message
+     * @param cause underlying exception to preserve
+     *
+     * @return new UnrecoverableKeyException with cause set
+     */
+    private static UnrecoverableKeyException newUnrecoverableKeyException(
+        String msg, Throwable cause) {
+
+        UnrecoverableKeyException e = new UnrecoverableKeyException(msg);
+        e.initCause(cause);
+        return e;
+    }
+
+    /**
+     * Return true if the given native Key_Sum (the PKCS#8 AlgorithmIdentifier
+     * OID sum returned by Asn.getPkcs8AlgoID()) identifies one of the three
+     * FIPS 204 ML-DSA parameter sets.
+     *
+     * The algoId != 0 guard matters: on a native build without ML-DSA the
+     * Asn.ML_DSA_LEVEL*k constants resolve to 0, so an unrelated key whose
+     * algoId is 0 must not be misidentified as ML-DSA.
+     *
+     * @param algoId native Key_Sum value from Asn.getPkcs8AlgoID()
+     *
+     * @return true if algoId is one of the ML-DSA parameter-set OID sums
+     */
+    private static boolean isMlDsaAlgoId(int algoId) {
+        return algoId != 0 &&
+            (algoId == Asn.ML_DSA_LEVEL2k ||
+             algoId == Asn.ML_DSA_LEVEL3k ||
+             algoId == Asn.ML_DSA_LEVEL5k);
+    }
+
+    /**
+     * Return true if the given native Key_Sum (the PKCS#8 AlgorithmIdentifier
+     * OID sum returned by Asn.getPkcs8AlgoID()) identifies one of the FIPS 205
+     * SLH-DSA parameter sets.
+     *
+     * On a native build without SLH-DSA Asn.SLH_DSA_*k constants resolve to 0,
+     * so an unrelated key whose algoId is 0 must not be misidentified as
+     * SLH-DSA.
+     *
+     * @param algoId native Key_Sum value from Asn.getPkcs8AlgoID()
+     *
+     * @return true if algoId is one of the SLH-DSA parameter-set OID sums
+     */
+    private static boolean isSlhDsaAlgoId(int algoId) {
+
+        return algoId != 0 &&
+            (algoId == Asn.SLH_DSA_SHA2_128Sk ||
+             algoId == Asn.SLH_DSA_SHA2_128Fk ||
+             algoId == Asn.SLH_DSA_SHA2_192Sk ||
+             algoId == Asn.SLH_DSA_SHA2_192Fk ||
+             algoId == Asn.SLH_DSA_SHA2_256Sk ||
+             algoId == Asn.SLH_DSA_SHA2_256Fk ||
+             algoId == Asn.SLH_DSA_SHAKE_128Sk ||
+             algoId == Asn.SLH_DSA_SHAKE_128Fk ||
+             algoId == Asn.SLH_DSA_SHAKE_192Sk ||
+             algoId == Asn.SLH_DSA_SHAKE_192Fk ||
+             algoId == Asn.SLH_DSA_SHAKE_256Sk ||
+             algoId == Asn.SLH_DSA_SHAKE_256Fk);
     }
 
     /**
@@ -1820,6 +2368,7 @@ public class WolfSSLKeyStore extends KeyStoreSpi {
 
         byte[] encoded = null;
         byte[] derivedKey = null;
+        byte[] passBytes = null;
         byte[] hmac = null;
         byte[] encodedEntry = null;
         byte[] salt = new byte[WKS_PBKDF2_SALT_SIZE];
@@ -1935,9 +2484,10 @@ public class WolfSSLKeyStore extends KeyStoreSpi {
 
             /* Derive HMAC key from password with PBKDF2 */
             log("deriving HMAC-SHA512 key with PKCS#5 PBKDF2-HMAC-SHA512");
-            derivedKey = Pwdbased.PBKDF2(
-                WolfCryptSecretKeyFactory.passwordToByteArray(password),
-                salt, WKS_PBKDF2_ITERATION_COUNT, WKS_HMAC_KEY_LENGTH,
+            passBytes =
+                WolfCryptSecretKeyFactory.passwordToByteArray(password);
+            derivedKey = Pwdbased.PBKDF2(passBytes, salt,
+                WKS_PBKDF2_ITERATION_COUNT, WKS_HMAC_KEY_LENGTH,
                 WKS_PBKDF2_TYPE);
             if (derivedKey == null) {
                 throw new IOException("Error deriving key with PBKDF2");
@@ -1979,6 +2529,9 @@ public class WolfSSLKeyStore extends KeyStoreSpi {
             if (derivedKey != null) {
                 Arrays.fill(derivedKey, (byte)0);
             }
+            if (passBytes != null) {
+                Arrays.fill(passBytes, (byte)0);
+            }
             if (hmac != null) {
                 Arrays.fill(hmac, (byte)0);
             }
@@ -1986,7 +2539,7 @@ public class WolfSSLKeyStore extends KeyStoreSpi {
 
         log("KeyStore successfully stored to OutputStream");
 
-        return; 
+        return;
     }
 
     /**
@@ -2074,6 +2627,7 @@ public class WolfSSLKeyStore extends KeyStoreSpi {
             Mac mac = null;
             SecretKeySpec keySpec = null;
             byte[] derivedKey = null;
+            byte[] passBytes = null;
             byte[] buffered = null;
             byte[] hmac = null;
 
@@ -2084,9 +2638,16 @@ public class WolfSSLKeyStore extends KeyStoreSpi {
             }
 
             /* Derive HMAC key from password using PBKDF2 */
-            derivedKey = Pwdbased.PBKDF2(
-                WolfCryptSecretKeyFactory.passwordToByteArray(password),
-                salt, iterations, WKS_HMAC_KEY_LENGTH, WKS_PBKDF2_TYPE);
+            try {
+                passBytes =
+                    WolfCryptSecretKeyFactory.passwordToByteArray(password);
+                derivedKey = Pwdbased.PBKDF2(passBytes, salt, iterations,
+                    WKS_HMAC_KEY_LENGTH, WKS_PBKDF2_TYPE);
+            } finally {
+                if (passBytes != null) {
+                    Arrays.fill(passBytes, (byte)0);
+                }
+            }
             if (derivedKey == null) {
                 throw new IOException("Error deriving key with PBKDF2");
             }
@@ -2124,11 +2685,31 @@ public class WolfSSLKeyStore extends KeyStoreSpi {
     }
 
     /**
+     * Fill buf from the stream, naming the region if the stream ends first.
+     *
+     * @param dis stream to read from
+     * @param buf buffer to fill completely
+     * @param what region name for the error message
+     *
+     * @throws IOException if the stream ends before buf is full
+     */
+    private static void readFully(DataInputStream dis, byte[] buf, String what)
+        throws IOException {
+
+        try {
+            dis.readFully(buf);
+        }
+        catch (EOFException e) {
+            throw new IOException(what + " truncated in WKS stream", e);
+        }
+    }
+
+    /**
      * Load the KeyStore from the provided InputStream.
      *
      * @param stream InputStream from which to load KeyStore
-     * @param password password used to check KeyStore integrity, must not
-     *        be null
+     * @param password password used to check KeyStore integrity, may be
+     *        null or empty to skip the whole KeyStore HMAC integrity check
      *
      * @throws IOException on I/O problem or issue with the
      *         KeyStore data format
@@ -2146,7 +2727,6 @@ public class WolfSSLKeyStore extends KeyStoreSpi {
         int entryCount = 0;
         int entryType = 0;
         int encodedLen = 0;
-        int bytesRead = 0;
         int saltLen = 0;
         int hmacLen = 0;
         int iterations = 0;
@@ -2163,6 +2743,12 @@ public class WolfSSLKeyStore extends KeyStoreSpi {
         WKSPrivateKey keyEntry = null;
         WKSSecretKey sKeyEntry = null;
         WKSCertificate certEntry = null;
+
+        /* Parse entries into a local map first. They are only committed
+         * into the shared this.entries map after the HMAC integrity check
+         * passes, so a failed or tampered load never exposes unverified
+         * entries to engineGetKey()/engineGetCertificate() callers. */
+        Map<String, Object> loadedEntries = new LinkedHashMap<String, Object>();
 
         log("loading KeyStore from InputStream");
 
@@ -2225,35 +2811,38 @@ public class WolfSSLKeyStore extends KeyStoreSpi {
 
                 /* encoded entry length */
                 encodedLen = dis.readInt();
-                if (encodedLen < 0) {
-                    throw new IOException("Invalid encoded length, negative");
+                if (encodedLen <= 0) {
+                    throw new IOException("Invalid encoded entry length: " +
+                        encodedLen);
+                }
+
+                if (encodedLen > WKS_MAX_ENTRY_SIZE) {
+                    throw new IOException("Encoded entry length (" +
+                        encodedLen + ") is larger than max allowed: " +
+                        WKS_MAX_ENTRY_SIZE);
                 }
 
                 /* encoded entry */
                 encodedEntry = new byte[encodedLen];
-                bytesRead = dis.read(encodedEntry);
-                if (bytesRead != encodedLen) {
-                    throw new IOException(
-                        "Unable to read total encoded entry byte array");
-                }
+                readFully(dis, encodedEntry, "Encoded entry");
 
                 switch (entryType) {
                     case WKS_ENTRY_ID_PRIVATE_KEY:
                         log("loading PrivateKey: " + alias);
                         keyEntry = new WKSPrivateKey(encodedEntry);
-                        entries.put(alias, keyEntry);
+                        loadedEntries.put(alias, keyEntry);
                         break;
 
                     case WKS_ENTRY_ID_SECRET_KEY:
                         log("loading SecretKey: " + alias);
                         sKeyEntry = new WKSSecretKey(encodedEntry);
-                        entries.put(alias, sKeyEntry);
+                        loadedEntries.put(alias, sKeyEntry);
                         break;
 
                     case WKS_ENTRY_ID_CERTIFICATE:
                         log("loading Certificate: " + alias);
                         certEntry = new WKSCertificate(encodedEntry);
-                        entries.put(alias, certEntry);
+                        loadedEntries.put(alias, certEntry);
                         break;
 
                     default:
@@ -2269,17 +2858,11 @@ public class WolfSSLKeyStore extends KeyStoreSpi {
             }
 
             salt = new byte[saltLen];
-            saltLen = dis.read(salt);
-            if (saltLen != WKS_PBKDF2_SALT_SIZE) {
-                throw new IOException("Failed to read entire salt from WKS");
-            }
+            readFully(dis, salt, "PBKDF2 salt");
 
             /* PBKDF2 iterations */
             iterations = dis.readInt();
-            if (iterations < WKS_PBKDF2_MIN_ITERATIONS) {
-                throw new IOException(
-                    "PBKDF2 iterations too small: " + iterations);
-            }
+            checkPbkdf2Iterations(iterations);
 
             /* Pause caching of input data, HMAC itself not included in HMAC */
             if (havePass) {
@@ -2288,15 +2871,13 @@ public class WolfSSLKeyStore extends KeyStoreSpi {
 
             /* HMAC len and HMAC */
             hmacLen = dis.readInt();
-            if (hmacLen < 0) {
-                throw new IOException("Invalid HMAC length, negative");
+            if (hmacLen != WKS_HMAC_KEY_LENGTH) {
+                throw new IOException(
+                    "HMAC length (" + hmacLen + ") is different than " +
+                    "expected (" + WKS_HMAC_KEY_LENGTH + ")");
             }
             hmac = new byte[hmacLen];
-            hmacLen = dis.read(hmac);
-            if (hmacLen != hmac.length) {
-                throw new IOException(
-                    "Failed to read entire HMAC from WKS stream");
-            }
+            readFully(dis, hmac, "HMAC");
 
             /* Regenerate HMAC-SHA512 over bytes read so far */
             if (havePass) {
@@ -2317,6 +2898,11 @@ public class WolfSSLKeyStore extends KeyStoreSpi {
                 log("HMAC-SHA512 integrity verification skipped, " +
                     "no password provided");
             }
+
+            /* Commit parsed entries into the shared map, replacing any
+             * previous contents */
+            this.entries.clear();
+            this.entries.putAll(loadedEntries);
 
         } finally {
             if (dis != null) {
@@ -2383,6 +2969,28 @@ public class WolfSSLKeyStore extends KeyStoreSpi {
         }
 
         return false;
+    }
+
+    /**
+     * Sanity check a PBKDF2 iteration count read from a WKS stream.
+     *
+     * @param iterations iteration count read from the stream
+     *
+     * @throws IOException if the count is outside the allowed range
+     */
+    private static void checkPbkdf2Iterations(int iterations)
+        throws IOException {
+
+        if (iterations < WKS_PBKDF2_MIN_ITERATIONS) {
+            throw new IOException(
+                "PBKDF2 iterations too small: " + iterations);
+        }
+        if (iterations > WKS_PBKDF2_MAX_ITERATIONS) {
+            throw new IOException("PBKDF2 iterations (" + iterations +
+                ") larger than max allowed (" +
+                WKS_PBKDF2_MAX_ITERATIONS + "), raise " +
+                "wolfjce.wks.maxIterations to load this KeyStore");
+        }
     }
 
     /**
@@ -2596,10 +3204,7 @@ public class WolfSSLKeyStore extends KeyStoreSpi {
 
                 /* kdfIterations */
                 tmp = dis.readInt();
-                if (tmp < WKS_PBKDF2_MIN_ITERATIONS) {
-                    throw new IOException(
-                        "PBKDF2 iterations too small: " + tmp);
-                }
+                checkPbkdf2Iterations(tmp);
                 this.kdfIterations = tmp;
 
                 /* iv */
@@ -2617,11 +3222,18 @@ public class WolfSSLKeyStore extends KeyStoreSpi {
                     throw new IOException(
                         "Bad encrypted key length, negative");
                 }
+                if (tmp > WKS_MAX_ENTRY_SIZE) {
+                    throw new IOException("Encrypted key length (" + tmp +
+                        ") is larger than max allowed: " + WKS_MAX_ENTRY_SIZE);
+                }
                 this.encryptedKey = new byte[tmp];
                 dis.readFully(this.encryptedKey);
 
                 /* chain */
                 tmp = dis.readInt();
+                if (tmp < 0) {
+                    throw new IOException("Bad cert chain count (negative)");
+                }
                 if (tmp > WKS_MAX_CHAIN_COUNT) {
                     throw new IOException(
                         "Cert chain count (" + tmp + ") is larger than max " +
@@ -2643,6 +3255,11 @@ public class WolfSSLKeyStore extends KeyStoreSpi {
                     if (tmp < 0) {
                         throw new IOException(
                             "Bad encoding length, negative");
+                    }
+                    if (tmp > WKS_MAX_ENTRY_SIZE) {
+                        throw new IOException("Cert encoding length (" + tmp +
+                            ") is larger than max allowed: " +
+                            WKS_MAX_ENTRY_SIZE);
                     }
                     tmpArr = new byte[tmp];
 
@@ -2960,6 +3577,10 @@ public class WolfSSLKeyStore extends KeyStoreSpi {
                 if (tmp < 0) {
                     throw new IOException("Bad encoding length, negative");
                 }
+                if (tmp > WKS_MAX_ENTRY_SIZE) {
+                    throw new IOException("Cert encoding length (" + tmp +
+                        ") is larger than max allowed: " + WKS_MAX_ENTRY_SIZE);
+                }
                 tmpArr = new byte[tmp];
 
                 /* encoded cert */
@@ -3213,11 +3834,7 @@ public class WolfSSLKeyStore extends KeyStoreSpi {
 
                 /* kdfIterations */
                 tmp = dis.readInt();
-                if (tmp < WKS_PBKDF2_MIN_ITERATIONS) {
-                    throw new IOException(
-                        "PBKDF2 iterations too small ( " + tmp +
-                        "), min size: " + WKS_PBKDF2_MIN_ITERATIONS);
-                }
+                checkPbkdf2Iterations(tmp);
                 this.kdfIterations = tmp;
 
                 /* iv */
@@ -3234,6 +3851,10 @@ public class WolfSSLKeyStore extends KeyStoreSpi {
                 if (tmp < 0) {
                     throw new IOException(
                         "Bad encrypted key length, negative");
+                }
+                if (tmp > WKS_MAX_ENTRY_SIZE) {
+                    throw new IOException("Encrypted key length (" + tmp +
+                        ") is larger than max allowed: " + WKS_MAX_ENTRY_SIZE);
                 }
                 this.encryptedKey = new byte[tmp];
                 dis.readFully(this.encryptedKey);

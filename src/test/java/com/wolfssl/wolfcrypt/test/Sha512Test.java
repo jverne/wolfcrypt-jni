@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -30,6 +30,7 @@ import java.util.Iterator;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.LinkedBlockingQueue;
 import javax.crypto.ShortBufferException;
 
@@ -72,6 +73,54 @@ public class Sha512Test {
     @Test
     public void constructorShouldNotInitializeNativeStruct() {
         assertEquals(NativeStruct.NULL, new Sha512().getNativeStruct());
+    }
+
+    /* Exposes protected native_final() to test its position validation */
+    private static class ExposedSha512 extends Sha512 {
+        public void finalAt(ByteBuffer hash, int position) {
+            native_final(hash, position);
+        }
+    }
+
+    @Test
+    public void finalWithInvalidPositionShouldThrow() {
+        ExposedSha512 sha = new ExposedSha512();
+        ByteBuffer hash = ByteBuffer.allocateDirect(Sha512.DIGEST_SIZE);
+
+        /* initialize digest state */
+        sha.update(new byte[4]);
+
+        try {
+            sha.finalAt(hash, -1);
+            fail("native_final() should have thrown for negative position");
+        } catch (WolfCryptException e) {
+            /* expected */
+        }
+
+        try {
+            sha.finalAt(hash, 1);
+            fail("native_final() should have thrown for position leaving " +
+                "less than DIGEST_SIZE bytes");
+        } catch (WolfCryptException e) {
+            /* expected */
+        }
+    }
+
+    @Test
+    public void updateWithWrappedOffsetAndLenShouldThrow() {
+        Sha512 sha = new Sha512();
+        byte[] data = new byte[8];
+
+        /* offset + len wraps int arithmetic, update must reject it */
+        try {
+            sha.update(data, 1, Integer.MAX_VALUE);
+            fail("update() should have thrown for wrapped offset + len");
+        } catch (IllegalStateException e) {
+            /* init failure is not the bounds rejection */
+            throw e;
+        } catch (RuntimeException e) {
+            /* expected */
+        }
     }
 
     @Test
@@ -192,6 +241,44 @@ public class Sha512Test {
     }
 
     @Test
+    public void initResetsObjectMidStream() {
+
+        Sha512 sha = new Sha512();
+        byte[] data  = new byte[] { 0x00, 0x01, 0x02, 0x03, 0x04 };
+        byte[] data2 = new byte[] { 0x05, 0x06, 0x07, 0x08, 0x09 };
+        byte[] expected = Util.h2b("B7B70A0B14D7FA213C6CCD3CBFFC8BB8" +
+                                   "F8E11A85F1113B0EB26A00208F2B9B3A" +
+                                   "1DD4AAF39962861E16AB062274342A1C" +
+                                   "E1F9DBA3654F36FC338245589F296C28");
+
+        sha.update(data2);
+        sha.init();
+        sha.update(data);
+        assertArrayEquals(expected, sha.digest());
+
+        sha.releaseNativeStruct();
+    }
+
+    @Test
+    public void reuseObjectAfterRelease() {
+
+        Sha512 sha = new Sha512();
+        byte[] data = new byte[] { 0x00, 0x01, 0x02, 0x03, 0x04 };
+        byte[] expected = Util.h2b("B7B70A0B14D7FA213C6CCD3CBFFC8BB8" +
+                                   "F8E11A85F1113B0EB26A00208F2B9B3A" +
+                                   "1DD4AAF39962861E16AB062274342A1C" +
+                                   "E1F9DBA3654F36FC338245589F296C28");
+
+        sha.update(data);
+        assertArrayEquals(expected, sha.digest());
+        sha.releaseNativeStruct();
+
+        sha.update(data);
+        assertArrayEquals(expected, sha.digest());
+        sha.releaseNativeStruct();
+    }
+
+    @Test
     public void copyObject() {
 
         Sha512 sha = null;
@@ -255,7 +342,9 @@ public class Sha512Test {
         }
 
         /* wait for all threads to complete */
-        latch.await();
+        assertTrue("timed out waiting for threads to finish",
+            latch.await(120, TimeUnit.SECONDS));
+        service.shutdown();
 
         /* compare all digests, all should be the same across threads */
         Iterator<byte[]> listIterator = results.iterator();

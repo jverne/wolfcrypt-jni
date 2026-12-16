@@ -27,6 +27,74 @@ separate package and repo). If you want the minimal set of requirements needed
 for only wolfJCE, you can use `--enable-keygen --enable-crl`, where
 CRL support is needed to support JCE `CertPathValidator(PKIX)` CRL support.
 
+**Note on ML-KEM (FIPS 203):** ML-KEM support is **not** enabled by default in
+`--enable-jni`. To use the ML-KEM (FIPS 203) support, build wolfSSL with ML-KEM
+enabled by adding `--enable-mlkem` (which defines `WOLFSSL_HAVE_MLKEM`) to the
+./configure line. The `javax.crypto.KEM` service additionally requires
+running on JDK 21 or later. See README\_JCE.md for details.
+
+**Note on ML-DSA (FIPS 204):** ML-DSA support is **not** enabled by default in
+`--enable-jni`. To use the ML-DSA `Signature`, `KeyPairGenerator`,
+and `KeyFactory` services (and ML-DSA keys in the WKS KeyStore), add
+`--enable-mldsa` to the native wolfSSL `./configure` line (the older
+`--enable-dilithium` is an accepted alias), or use `--enable-all` which
+includes it. Without it, wolfJCE compiles and runs normally but the
+ML-DSA services are not registered.
+
+**Note on Ed25519 / Ed448 (RFC 8032):** neither curve is enabled by
+`--enable-jni` alone. To use the `Ed25519`, `Ed448` and `EdDSA` `Signature`,
+`KeyPairGenerator` and `KeyFactory` services (and EdDSA keys in the WKS
+KeyStore), add `--enable-ed25519` and/or `--enable-ed448` to the native
+wolfSSL `./configure` line, or use `--enable-all` which includes both. Ed448
+pulls in SHAKE256 (SHA-3) automatically. Without them, wolfJCE compiles and
+runs normally but the corresponding services are not registered. On JDK 15
+and later the JAR carries a multi-release overlay so wolfJCE EdDSA keys also
+implement `java.security.interfaces.EdECPublicKey` / `EdECPrivateKey` (see
+README\_JCE.md). Public keys are validated on import by native wolfSSL, which
+rejects off-curve and small-order points from wolfSSL 5.9.2 on.
+
+**Note on XMSS/XMSS^MT (RFC 8391):** XMSS support requires **wolfSSL 5.9.2 or
+later** and is **not** enabled by `--enable-jni` alone. To use the XMSS and
+XMSSMT `Signature` and `KeyFactory` services, add `--enable-xmss` to the native
+wolfSSL `./configure` line. XMSS is **not** pulled in by `--enable-all`, so a
+full build still needs it added explicitly, for example
+`--enable-all --enable-xmss`. SHAKE-based parameter sets additionally require
+`--enable-sha3`. The 5.9.2 minimum comes from the raw public-key import path
+(`wc_XmssKey_ImportPubRaw_ex()`), which was added in wolfSSL 5.9.2. wolfJCE
+provides XMSS/XMSS^MT signature **verification** and X.509 public-key handling
+only. Key generation and signing are not supported, since stateful hash-based
+signing belongs in hardware (NIST SP 800-208). When `--enable-xmss` is missing
+or the native wolfSSL is older than 5.9.2, wolfJCE still compiles and runs
+normally but the XMSS services are not registered.
+
+**Note on LMS/HSS (RFC 8554):** LMS support is **not** enabled by
+`--enable-jni` alone. Add `--enable-lms` (or `--enable-lms=verify-only`) to the
+native wolfSSL `./configure` line (for the SHAKE256 parameter sets also add
+`--enable-sha3`). wolfJCE provides **verify-only** LMS/HSS support, matching the
+JDK SUN provider: it registers the LMS `Signature` (verification) and
+`KeyFactory` (public-key) services. wolfJCE does not generate LMS keys or sign,
+since stateful hash-based signing belongs in hardware (NIST SP 800-208).
+
+**Note on SLH-DSA (FIPS 205):** SLH-DSA support is **not** enabled by default
+in `--enable-jni`. To use the SLH-DSA `Signature`, `KeyPairGenerator`, and
+`KeyFactory` services (and SLH-DSA keys in the WKS KeyStore), add
+`--enable-slhdsa` to the native wolfSSL `./configure` line. The parameter-set
+families are selected by the configure value: `--enable-slhdsa` builds the six
+SHAKE sets, and `--enable-slhdsa=yes,sha2` builds all twelve and is the
+recommended configuration for SHA2 parameter-set support (the
+`SLH-DSA-SHA2-128f` default lives in the SHA2 family). Without SLH-DSA, wolfJCE
+compiles and runs normally but the SLH-DSA services are not registered.
+
+**Note on AES Key Wrap (RFC 3394 / NIST SP 800-38F KW):** AES Key Wrap support
+is **not** enabled by `--enable-jni` alone. To use the `AESWrap`
+(`AES/KW/NoPadding`, `AESWrap_128/192/256`, `AES/KW/PKCS5Padding`) `Cipher`
+services, add `--enable-aeskeywrap` to the native wolfSSL `./configure` line,
+or use `--enable-all` (or `--enable-pkcs7`) which include it. wolfSSL FIPS
+v6/v7 and FIPS Ready builds enable it by default. Without it, wolfJCE compiles
+and runs normally but the AES Key Wrap services are not registered. Only
+RFC 3394 KW is provided. AES Key Wrap with Padding (RFC 5649 KWP, `AESWrapPad`)
+is not available in native wolfSSL. See README\_JCE.md for usage notes.
+
 **wolfSSL Standard Build**:
 ```
 $ cd wolfssl-x.x.x
@@ -61,6 +129,13 @@ $ ./configure --enable-fips=ready --enable-jni
 $ make check
 $ sudo make install
 ```
+
+wolfCrypt FIPS v7 places DH outside the FIPS module boundary. Starting with
+wolfSSL 5.9.4, FIPS v7 and FIPS Ready builds leave DH out by default. Add
+`--enable-dh=conditional` to compile DH in but keep it disabled at runtime
+until the application calls `Dh.enable()`. Or use `--enable-dh` to enable it by
+default at compile time. When DH is disabled, `FeatureDetect.DhEnabled()`
+returns false and wolfJCE does not register DH services.
 
 ### Compiling wolfSSL JNI/JCE with ant
 ---------
@@ -143,6 +218,12 @@ that are already set up to use and consume Maven packages.
 wolfSSL JNI/JCE's Maven build configuration is defined in the included
 `pom.xml` file.
 
+The included Maven Wrapper, `./mvnw` (or `mvnw.cmd` on Windows), downloads
+the Maven release pinned in `.mvn/wrapper/maven-wrapper.properties`, verifies
+its SHA-256 checksum, and runs Maven with `--strict-checksums` from
+`.mvn/maven.config` so a dependency or plugin download that fails its checksum
+stops the build. It can be used in place of `mvn` in the commands below.
+
 First, compile the native JNI shared library (libwolfcryptjni.so/dylib) same
 as above. This will create the native JNI shared library under the `./lib`
 directory:
@@ -217,7 +298,7 @@ on the current release):
         <dependency>
             <groupId>com.wolfssl</groupId>
             <artifactId>wolfcrypt-jni</artifactId>
-            <version>1.9.0-SNAPSHOT</version>
+            <version>1.12.0-SNAPSHOT</version>
         </dependency>
     </dependencies>
     ...

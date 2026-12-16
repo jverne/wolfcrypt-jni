@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -270,6 +270,7 @@ public class WolfCryptSecretKeyTest {
         Arrays.fill(keyBytes, (byte)0x42);
 
         WolfCryptSecretKey key = new WolfCryptSecretKey("AES", keyBytes);
+        WolfCryptSecretKey liveKey = new WolfCryptSecretKey("AES", keyBytes);
 
         assertFalse(key.isDestroyed());
 
@@ -277,7 +278,6 @@ public class WolfCryptSecretKeyTest {
 
         assertTrue(key.isDestroyed());
 
-        /* All operations should throw IllegalStateException after destroy */
         try {
             key.getAlgorithm();
             fail("getAlgorithm() should throw IllegalStateException " +
@@ -302,20 +302,11 @@ public class WolfCryptSecretKeyTest {
             /* expected */
         }
 
-        try {
-            key.hashCode();
-            fail("hashCode() should throw IllegalStateException " +
-                 "after destroy");
-        } catch (IllegalStateException e) {
-            /* expected */
-        }
-
-        try {
-            key.equals(key);
-            fail("equals() should throw IllegalStateException after destroy");
-        } catch (IllegalStateException e) {
-            /* expected */
-        }
+        /* equals() and hashCode() do not throw after destroy */
+        key.hashCode();
+        assertTrue(key.equals(key));
+        assertFalse(key.equals(liveKey));
+        assertFalse(liveKey.equals(key));
     }
 
     @Test

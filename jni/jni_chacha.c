@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -26,8 +26,10 @@
 #elif !defined(__ANDROID__)
     #include <wolfssl/options.h>
 #endif
+#include <wolfssl/version.h>
 #include <wolfssl/wolfcrypt/chacha.h>
 #include <wolfssl/wolfcrypt/asn.h>
+#include <wolfssl/wolfcrypt/memory.h>
 
 #include <com_wolfssl_wolfcrypt_Chacha.h>
 #include <wolfcrypt_jni_NativeStruct.h>
@@ -63,6 +65,32 @@ Java_com_wolfssl_wolfcrypt_Chacha_mallocNativeStruct(
 #endif
 }
 
+JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Chacha_native_1free
+    (JNIEnv* env, jobject this)
+{
+#ifdef HAVE_CHACHA
+    ChaCha* chacha = (ChaCha*) getNativeStruct(env, this);
+    if ((*env)->ExceptionOccurred(env)) {
+        /* getNativeStruct may throw exception, prevent throwing another */
+        return;
+    }
+
+    LogStr("free ChaCha %p\n", chacha);
+
+    if (chacha) {
+        /* Zeroize ChaCha key/state, NativeStruct.xfree() frees memory */
+    #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+        !defined(WOLFSSL_NO_FORCE_ZERO)
+        wc_ForceZero(chacha, sizeof(ChaCha));
+    #else
+        XMEMSET(chacha, 0, sizeof(ChaCha));
+    #endif
+    }
+#else
+    throwNotCompiledInException(env);
+#endif
+}
+
 JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Chacha_wc_1Chacha_1setIV
   (JNIEnv* env, jobject this, jbyteArray iv_object)
 {
@@ -70,6 +98,7 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Chacha_wc_1Chacha_1setIV
     int ret = 0;
     ChaCha* chacha = NULL;
     byte* iv   = NULL;
+    word32 ivSz = 0;
 
     chacha = (ChaCha*)(uintptr_t)getNativeStruct(env, this);
     if ((*env)->ExceptionOccurred(env)) {
@@ -77,8 +106,9 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Chacha_wc_1Chacha_1setIV
         return;
     }
     iv = getByteArray(env, iv_object);
+    ivSz = getByteArrayLength(env, iv_object);
 
-    if (chacha == NULL || iv == NULL) {
+    if (chacha == NULL || iv == NULL || ivSz != CHACHA_IV_BYTES) {
         ret = BAD_FUNC_ARG;
     }
 
@@ -105,13 +135,16 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Chacha_wc_1Chacha_1setKey
     ChaCha* chacha = NULL;
     byte* key   = NULL;
     word32 keySz = 0;
+    jboolean keyIsCopy = JNI_FALSE;
 
     chacha = (ChaCha*)(uintptr_t)getNativeStruct(env, this);
     if ((*env)->ExceptionOccurred(env)) {
         /* getNativeStruct may throw exception, prevent throwing another */
         return;
     }
-    key   = getByteArray(env, key_object);
+    if (key_object != NULL) {
+        key = (byte*)(*env)->GetByteArrayElements(env, key_object, &keyIsCopy);
+    }
     keySz = getByteArrayLength(env, key_object);
 
     if (chacha == NULL || key == NULL) {
@@ -127,6 +160,14 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Chacha_wc_1Chacha_1setKey
 
     LogStr("wc_Chacha_SetKey(chacha=%p) = %d\n", chacha, ret);
 
+    if (key != NULL && keyIsCopy == JNI_TRUE) {
+    #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+        !defined(WOLFSSL_NO_FORCE_ZERO)
+        wc_ForceZero(key, keySz);
+    #else
+        XMEMSET(key, 0, keySz);
+    #endif
+    }
     releaseByteArray(env, key_object, key, JNI_ABORT);
 #else
     throwNotCompiledInException(env);
@@ -159,16 +200,14 @@ Java_com_wolfssl_wolfcrypt_Chacha_wc_1Chacha_1process(
         ret = BAD_FUNC_ARG;
     }
 
-    if (ret == 0) {
+    if (ret == 0 && inputSz > 0) {
         output = (byte*)XMALLOC(inputSz, NULL, DYNAMIC_TYPE_TMP_BUFFER);
         if (output == NULL) {
             releaseByteArray(env, input_obj, input, JNI_ABORT);
-            throwOutOfMemoryException(env, "Failed to allocate key buffer");
+            throwOutOfMemoryException(env, "Failed to allocate output buffer");
             return result;
         }
-    }
 
-    if (ret == 0) {
         XMEMSET(output, 0, inputSz);
 
         ret = wc_Chacha_Process(chacha, output, input, inputSz);
@@ -177,12 +216,13 @@ Java_com_wolfssl_wolfcrypt_Chacha_wc_1Chacha_1process(
     if (ret == 0) {
         result = (*env)->NewByteArray(env, inputSz);
 
-        if (result) {
-            (*env)->SetByteArrayRegion(env, result, 0, inputSz,
-                                       (const jbyte*) output);
-        } else {
+        if (result == NULL) {
             throwWolfCryptException(env,
                 "Failed to allocate memory for Chacha_process");
+        }
+        else if (inputSz > 0) {
+            (*env)->SetByteArrayRegion(env, result, 0, inputSz,
+                                       (const jbyte*) output);
         }
     } else {
         throwWolfCryptExceptionFromError(env, ret);
@@ -190,7 +230,16 @@ Java_com_wolfssl_wolfcrypt_Chacha_wc_1Chacha_1process(
 
     LogStr("wc_Chacha_Process(): output = %p, ret = %d\n", output, ret);
     releaseByteArray(env, input_obj, input, JNI_ABORT);
-    XFREE(output, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+
+    if (output != NULL) {
+        #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+            !defined(WOLFSSL_NO_FORCE_ZERO)
+            wc_ForceZero(output, inputSz);
+        #else
+            XMEMSET(output, 0, inputSz);
+        #endif
+        XFREE(output, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+    }
 #else
     throwNotCompiledInException(env);
 #endif

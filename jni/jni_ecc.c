@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -27,8 +27,10 @@
 #elif !defined(__ANDROID__)
     #include <wolfssl/options.h>
 #endif
+#include <wolfssl/version.h>
 #include <wolfssl/wolfcrypt/ecc.h>
 #include <wolfssl/wolfcrypt/asn.h>
+#include <wolfssl/wolfcrypt/memory.h>
 
 #include <com_wolfssl_wolfcrypt_Ecc.h>
 #include <wolfcrypt_jni_NativeStruct.h>
@@ -162,6 +164,7 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Ecc_wc_1ecc_1make_1key_1ex
 {
 #ifdef HAVE_ECC
     int ret = 0;
+    int curveId = 0;
     ecc_key* ecc = NULL;
     RNG* rng = NULL;
     const char* name = NULL;
@@ -186,29 +189,26 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Ecc_wc_1ecc_1make_1key_1ex
     if (ret == 0) {
         name = (*env)->GetStringUTFChars(env, curveName, 0);
         if (name == NULL) {
-            ret = BAD_FUNC_ARG;
+            /* GetStringUTFChars failed with an exception already pending */
+            return;
         }
-    }
 
-    if (ret == 0) {
-        ret = wc_ecc_get_curve_id_from_name(name);
+        curveId = wc_ecc_get_curve_id_from_name(name);
         (*env)->ReleaseStringUTFChars(env, curveName, name);
+
+        if (curveId < 0) {
+            throwWolfCryptException(env,
+                "ECC curve unsupported or not enabled");
+            return;
+        }
+
+        /* Pass keysize 0 so the curve_id sets the key size, required for
+         * FIPS where approved curves need keysize 0 */
+        ret = wc_ecc_make_key_ex(rng, 0, ecc, curveId);
     }
 
-    if (ret < 0) {
-        throwWolfCryptException(env, "ECC curve unsupported or not enabled");
-
-    } else {
-        /* When using a specific curve_id, pass keysize as 0 to let the
-         * curve_id determine the key size. This is required for FIPS mode
-         * compatibility where keysize must be 0 when using approved curves.
-         * The 'size' parameter from Java is ignored here since curve_id
-         * (stored in ret) defines the actual key size. */
-        ret = wc_ecc_make_key_ex(rng, 0, ecc, ret);
-
-        if (ret < 0) {
-            throwWolfCryptExceptionFromError(env, ret);
-        }
+    if (ret != 0) {
+        throwWolfCryptExceptionFromError(env, ret);
     }
 
     LogStr("ecc_make_key_ex(rng, size, ecc=%p) = %d\n", ecc, ret);
@@ -252,6 +252,45 @@ Java_com_wolfssl_wolfcrypt_Ecc_wc_1ecc_1check_1key(
 #endif
 }
 
+JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Ecc_wc_1ecc_1set_1rng
+    (JNIEnv* env, jobject this, jobject rng_object)
+{
+/* wc_ecc_set_rng() is not available in FIPS v2 or selftest bundles */
+#if defined(HAVE_ECC) && (!defined(HAVE_FIPS) || \
+    (!defined(HAVE_FIPS_VERSION) || (HAVE_FIPS_VERSION != 2))) && \
+    !defined(HAVE_SELFTEST)
+    int ret = 0;
+    ecc_key* ecc = NULL;
+    RNG* rng = NULL;
+
+    ecc = (ecc_key*) getNativeStruct(env, this);
+    if ((*env)->ExceptionOccurred(env)) {
+        /* getNativeStruct may throw exception, prevent throwing another */
+        return;
+    }
+
+    rng = (RNG*) getNativeStruct(env, rng_object);
+    if ((*env)->ExceptionOccurred(env)) {
+        return;
+    }
+
+    if (ecc == NULL || rng == NULL) {
+        ret = BAD_FUNC_ARG;
+    }
+    else {
+        ret = wc_ecc_set_rng(ecc, rng);
+    }
+
+    if (ret != 0) {
+        throwWolfCryptExceptionFromError(env, ret);
+    }
+
+    LogStr("wc_ecc_set_rng(ecc=%p, rng=%p) = %d\n", ecc, rng, ret);
+#else
+    throwNotCompiledInException(env);
+#endif
+}
+
 JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Ecc_wc_1ecc_1import_1private
   (JNIEnv* env, jobject this, jbyteArray priv_object,
    jbyteArray pub_object, jstring curveName)
@@ -264,6 +303,7 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Ecc_wc_1ecc_1import_1private
     byte* pub    = NULL;
     word32 privSz = 0, pubSz = 0;
     const char* name = NULL;
+    jboolean privIsCopy = JNI_FALSE;
 
     ecc = (ecc_key*) getNativeStruct(env, this);
     if ((*env)->ExceptionOccurred(env)) {
@@ -271,7 +311,7 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Ecc_wc_1ecc_1import_1private
         return;
     }
 
-    priv   = getByteArray(env, priv_object);
+    priv   = getByteArrayIsCopy(env, priv_object, &privIsCopy);
     privSz = getByteArrayLength(env, priv_object);
     pub    = getByteArray(env, pub_object);
     pubSz  = getByteArrayLength(env, pub_object);
@@ -296,6 +336,13 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Ecc_wc_1ecc_1import_1private
     if (ret == 0) {
         if (curveName != NULL) {
             name = (*env)->GetStringUTFChars(env, curveName, 0);
+            if (name == NULL) {
+                /* OutOfMemoryError pending, release arrays and return */
+                zeroizeByteArrayCopy(priv, privSz, privIsCopy);
+                releaseByteArray(env, priv_object, priv, JNI_ABORT);
+                releaseByteArray(env, pub_object, pub, JNI_ABORT);
+                return;
+            }
             ret = wc_ecc_get_curve_id_from_name(name);
             (*env)->ReleaseStringUTFChars(env, curveName, name);
 
@@ -320,6 +367,7 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Ecc_wc_1ecc_1import_1private
 
     LogStr("wc_ecc_import_private_key(ecc=%p) = %d\n", ecc, ret);
 
+    zeroizeByteArrayCopy(priv, privSz, privIsCopy);
     releaseByteArray(env, priv_object, priv, JNI_ABORT);
     releaseByteArray(env, pub_object, pub, JNI_ABORT);
 #else
@@ -384,11 +432,14 @@ Java_com_wolfssl_wolfcrypt_Ecc_wc_1ecc_1export_1private(
 
     LogStr("wc_ecc_export_private_only(ecc=%p, output=%p, outputSz) = %d\n",
             ecc, output, ret);
-    LogStr("output[%u]: [%p]\n", (word32)outputSz, output);
-    LogHex((byte*) output, 0, outputSz);
 
     if (output != NULL) {
+    #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+        !defined(WOLFSSL_NO_FORCE_ZERO)
+        wc_ForceZero(output, outputBufSz);
+    #else
         XMEMSET(output, 0, outputBufSz);
+    #endif
         XFREE(output, NULL, DYNAMIC_TYPE_TMP_BUFFER);
     }
 #else
@@ -524,6 +575,7 @@ Java_com_wolfssl_wolfcrypt_Ecc_wc_1EccPrivateKeyDecode(
     ecc_key* ecc = NULL;
     byte*  key   = NULL;
     word32 keySz = 0;
+    jboolean keyIsCopy = JNI_FALSE;
 
     ecc = (ecc_key*) getNativeStruct(env, this);
     if ((*env)->ExceptionOccurred(env)) {
@@ -531,7 +583,7 @@ Java_com_wolfssl_wolfcrypt_Ecc_wc_1EccPrivateKeyDecode(
         return;
     }
 
-    key   = getByteArray(env, key_object);
+    key   = getByteArrayIsCopy(env, key_object, &keyIsCopy);
     keySz = getByteArrayLength(env, key_object);
 
     if (ecc == NULL || key == NULL) {
@@ -548,6 +600,7 @@ Java_com_wolfssl_wolfcrypt_Ecc_wc_1EccPrivateKeyDecode(
     LogStr("wc_EccPrivateKeyDecode(key=%p, keySz=%d, ecc=%p) = %d\n",
            key, (int)keySz, ecc, ret);
 
+    zeroizeByteArrayCopy(key, keySz, keyIsCopy);
     releaseByteArray(env, key_object, key, JNI_ABORT);
 #else
     throwNotCompiledInException(env);
@@ -612,11 +665,14 @@ Java_com_wolfssl_wolfcrypt_Ecc_wc_1EccKeyToDer(
 
     LogStr("wc_EccKeyToDer(ecc = %p, output=%p, outputSz) = %d\n",
            ecc, output, ret);
-    LogStr("output[%u]: [%p]\n", outputSz, output);
-    LogHex((byte*) output, 0, outputSz);
 
     if (output != NULL) {
+    #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+        !defined(WOLFSSL_NO_FORCE_ZERO)
+        wc_ForceZero(output, outputBufSz);
+    #else
         XMEMSET(output, 0, outputBufSz);
+    #endif
         XFREE(output, NULL, DYNAMIC_TYPE_TMP_BUFFER);
     }
 #else
@@ -823,11 +879,14 @@ Java_com_wolfssl_wolfcrypt_Ecc_wc_1ecc_1shared_1secret(
 
     LogStr("wc_ecc_shared_secret(priv, pub, output=%p, outputSz) = %d\n",
         output, ret);
-    LogStr("output[%u]: [%p]\n", (word32)outputSz, output);
-    LogHex((byte*) output, 0, outputSz);
 
     if (output != NULL) {
+    #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+        !defined(WOLFSSL_NO_FORCE_ZERO)
+        wc_ForceZero(output, outputBufSz);
+    #else
         XMEMSET(output, 0, outputBufSz);
+    #endif
         XFREE(output, NULL, DYNAMIC_TYPE_TMP_BUFFER);
     }
 #else
@@ -907,14 +966,11 @@ Java_com_wolfssl_wolfcrypt_Ecc_wc_1ecc_1sign_1hash(
             (*env)->SetByteArrayRegion(env, result, 0, signatureSz,
                                        (const jbyte*)signature);
         } else {
-            releaseByteArray(env, hash_object, hash, JNI_ABORT);
             throwWolfCryptException(env, "Failed to allocate signature");
-            return NULL;
         }
-    } else {
-        releaseByteArray(env, hash_object, hash, JNI_ABORT);
+    } else if (!(*env)->ExceptionOccurred(env)) {
+        /* BUFFER_E sanity check above already threw its own message */
         throwWolfCryptExceptionFromError(env, ret);
-        return NULL;
     }
 
     LogStr("wc_ecc_sign_hash(input, inSz, output, &outSz, rng, ecc) = %d\n",
@@ -1002,8 +1058,14 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Ecc_wc_1ecc_1get_1curve_1size_
         ret = BAD_FUNC_ARG;
     } else {
         name = (*env)->GetStringUTFChars(env, curveName, 0);
-        ret = wc_ecc_get_curve_size_from_name(name);
-        (*env)->ReleaseStringUTFChars(env, curveName, name);
+        if (name == NULL) {
+            /* OutOfMemoryError pending */
+            ret = MEMORY_E;
+        }
+        else {
+            ret = wc_ecc_get_curve_size_from_name(name);
+            (*env)->ReleaseStringUTFChars(env, curveName, name);
+        }
     }
 
 #else
@@ -1104,7 +1166,9 @@ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_wolfcrypt_Ecc_wc_1ecc_1private_1ke
         if (ret == LENGTH_ONLY_E) {
             ret = 0;
         }
+    }
 
+    if (ret == 0) {
         pkcs8 = (byte*)XMALLOC(pkcs8Sz, NULL, DYNAMIC_TYPE_TMP_BUFFER);
         if (pkcs8 == NULL) {
             ret = MEMORY_E;
@@ -1133,11 +1197,21 @@ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_wolfcrypt_Ecc_wc_1ecc_1private_1ke
     }
 
     if (derKey != NULL) {
+    #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+        !defined(WOLFSSL_NO_FORCE_ZERO)
+        wc_ForceZero(derKey, derKeyBufSz);
+    #else
         XMEMSET(derKey, 0, derKeyBufSz);
+    #endif
         XFREE(derKey, NULL, DYNAMIC_TYPE_TMP_BUFFER);
     }
     if (pkcs8 != NULL) {
+    #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+        !defined(WOLFSSL_NO_FORCE_ZERO)
+        wc_ForceZero(pkcs8, pkcs8Sz);
+    #else
         XMEMSET(pkcs8, 0, pkcs8Sz);
+    #endif
         XFREE(pkcs8,  NULL, DYNAMIC_TYPE_TMP_BUFFER);
     }
 
@@ -1250,7 +1324,12 @@ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_wolfcrypt_Ecc_wc_1ecc_1export_1pri
         ecc, output, ret);
 
     if (output != NULL) {
+    #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+        !defined(WOLFSSL_NO_FORCE_ZERO)
+        wc_ForceZero(output, outputSz);
+    #else
         XMEMSET(output, 0, outputSz);
+    #endif
         XFREE(output, NULL, DYNAMIC_TYPE_TMP_BUFFER);
     }
 #else
@@ -1372,6 +1451,7 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Ecc_wc_1ecc_1import_1private_1
     word32 privKeySz = 0;
     const char* name = NULL;
     int curveId = 0;
+    jboolean privIsCopy = JNI_FALSE;
 
     ecc = (ecc_key*) getNativeStruct(env, this);
     if ((*env)->ExceptionOccurred(env)) {
@@ -1379,7 +1459,7 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Ecc_wc_1ecc_1import_1private_1
         return;
     }
 
-    privKey = getByteArray(env, priv_object);
+    privKey = getByteArrayIsCopy(env, priv_object, &privIsCopy);
     privKeySz = getByteArrayLength(env, priv_object);
 
     if (ecc == NULL || privKey == NULL || curveName == NULL) {
@@ -1403,11 +1483,6 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Ecc_wc_1ecc_1import_1private_1
     }
 
     if (ret == 0) {
-        /* Initialize ECC key structure */
-        ret = wc_ecc_init(ecc);
-    }
-
-    if (ret == 0) {
         ret = wc_ecc_import_private_key_ex(privKey, privKeySz, NULL, 0,
             ecc, curveId);
     }
@@ -1419,6 +1494,7 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Ecc_wc_1ecc_1import_1private_1
     LogStr("wc_ecc_import_unsigned(ecc=%p, privKey=%p) = %d\n",
            ecc, privKey, ret);
 
+    zeroizeByteArrayCopy(privKey, privKeySz, privIsCopy);
     releaseByteArray(env, priv_object, privKey, JNI_ABORT);
 #else
     throwNotCompiledInException(env);
@@ -1438,6 +1514,7 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Ecc_wc_1ecc_1import_1public_1r
     word32 ySz = 0;
     const char* name = NULL;
     int curveId = 0;
+    int curveSz = 0;
     word32 expectedSz = 0;
 
     ecc = (ecc_key*) getNativeStruct(env, this);
@@ -1465,21 +1542,20 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Ecc_wc_1ecc_1import_1public_1r
     if (ret == 0) {
         curveId = wc_ecc_get_curve_id_from_name(name);
         /* Get expected size for curve */
-        expectedSz = wc_ecc_get_curve_size_from_id(curveId);
+        curveSz = wc_ecc_get_curve_size_from_id(curveId);
         (*env)->ReleaseStringUTFChars(env, curveName, name);
 
-        if (curveId < 0 || expectedSz <= 0) {
+        if (curveId < 0 || curveSz <= 0) {
             ret = BAD_FUNC_ARG;
+        }
+        else {
+            expectedSz = (word32)curveSz;
         }
     }
 
-    if (xSz != expectedSz || ySz != expectedSz) {
+    if (ret == 0 && (xSz != expectedSz || ySz != expectedSz)) {
         LogStr("ECC x or y size does not match expected size for curve\n");
         ret = BAD_FUNC_ARG;
-    }
-
-    if (ret == 0) {
-        ret = wc_ecc_init(ecc);
     }
 
     if (ret == 0) {
@@ -1581,6 +1657,7 @@ JNIEXPORT jobjectArray JNICALL Java_com_wolfssl_wolfcrypt_Ecc_wc_1ecc_1get_1curv
     curveIdx = wc_ecc_get_curve_idx_from_name(name);
     if (curveIdx < 0) {
         LogStr("wc_ecc_get_curve_idx_from_name failed, idx: %d\n", curveIdx);
+        (*env)->ReleaseStringUTFChars(env, curveName, name);
         throwWolfCryptExceptionFromError(env, curveIdx);
         return NULL;
     }
@@ -1688,19 +1765,18 @@ JNIEXPORT jobjectArray JNICALL Java_com_wolfssl_wolfcrypt_Ecc_wc_1ecc_1get_1all_
 #ifdef HAVE_ECC
     jstring* curveNames = NULL;
     int curveCount = 0;
-    int i;
-    int j;
-    int maxIdx = 0;
+    int i, j, maxIdx = 0, foundCurve = 0;
 
-    /* First pass: find maximum valid curve index by testing consecutive
-     * indices until we find an invalid one */
+    /* First pass: find maximum valid curve index, single curve builds hold
+     * their only curve at index 0 so track found separately */
     for (i = 0; i < ECC_CURVE_MAX; i++) {
         if (wc_ecc_is_valid_idx(i)) {
             maxIdx = i;
+            foundCurve = 1;
         }
     }
 
-    if (maxIdx == 0) {
+    if (foundCurve == 0) {
         throwWolfCryptExceptionFromError(env, ECC_CURVE_OID_E);
         return NULL;
     }

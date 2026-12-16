@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -304,8 +304,9 @@ public class WolfCryptKeyGeneratorTest {
             }
         }
 
-        /* If running under wolfCrypt FIPS, we should fail if SecureRandom is
-         * not wolfJCE */
+        /* If running under wolfCrypt FIPS, verify that a non-wolfJCE
+         * SecureRandom is silently replaced with wolfJCE SecureRandom
+         * and key generation still succeeds. */
         if (Fips.enabled) {
             try {
                 rand = SecureRandom.getInstance("SHA1PRNG", "SUN");
@@ -316,14 +317,10 @@ public class WolfCryptKeyGeneratorTest {
 
             kg = KeyGenerator.getInstance(algorithm, "wolfJCE");
             assertNotNull(kg);
-            try {
-                kg.init(keySizes[0], rand);
-                fail("KeyGenerator.init should throw " +
-                     "InvalidParameterException when given non-FIPS wolfJCE " +
-                     "SecureRandom when in FIPS mode");
-            } catch (InvalidParameterException e) {
-                /* expected */
-            }
+            kg.init(keySizes[0], rand);
+            key = kg.generateKey();
+            assertNotNull(key);
+            assertEquals(keySizes[0] / 8, key.getEncoded().length);
 
             /* Reset SecureRandom to our own (or default) */
             rand = SecureRandom.getInstance("DEFAULT");

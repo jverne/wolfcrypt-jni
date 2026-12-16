@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -29,6 +29,7 @@ import java.util.Iterator;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.LinkedBlockingQueue;
 import javax.crypto.ShortBufferException;
 import java.nio.ByteBuffer;
@@ -93,6 +94,22 @@ public class AesTest {
         try {
             aes.setKey(null, IV, Aes.ENCRYPT_MODE);
             fail("key should not be null.");
+        } catch (WolfCryptException e) {
+            /* test must throw */
+        }
+
+        /* iv is optional, but a non-null iv must be the block size,
+         * wc_AesSetKey reads AES_BLOCK_SIZE bytes */
+        try {
+            aes.setKey(KEY, new byte[1], Aes.ENCRYPT_MODE);
+            fail("undersized iv should be rejected.");
+        } catch (WolfCryptException e) {
+            /* test must throw */
+        }
+
+        try {
+            aes.setKey(KEY, new byte[Aes.BLOCK_SIZE + 1], Aes.ENCRYPT_MODE);
+            fail("oversized iv should be rejected.");
         } catch (WolfCryptException e) {
             /* test must throw */
         }
@@ -422,6 +439,32 @@ public class AesTest {
     }
 
     @Test
+    public void updateWithPartialLengthShouldSizeOutputToLength() {
+
+        byte[] key = Util.h2b("2b7e151628aed2a6abf7158809cf4f3c");
+        byte[] iv = Util.h2b("000102030405060708090A0B0C0D0E0F");
+        byte[] input = Util.h2b("6bc1bee22e409f96e93d7e117393172a" +
+                                "ae2d8a571e03ac9c9eb76fac45af8e51");
+        byte[] expected = Util.h2b("7649abac8119b246cee98e9b12e9197d");
+
+        /* process only the first block, output must be sized to length */
+        Aes enc = new Aes();
+        enc.setKey(key, iv, Aes.ENCRYPT_MODE);
+        byte[] cipher = enc.update(input, 0, Aes.BLOCK_SIZE);
+        assertEquals(Aes.BLOCK_SIZE, cipher.length);
+        assertArrayEquals(expected, cipher);
+
+        Aes dec = new Aes();
+        dec.setKey(key, iv, Aes.DECRYPT_MODE);
+        byte[] plain = dec.update(cipher, 0, Aes.BLOCK_SIZE);
+        assertEquals(Aes.BLOCK_SIZE, plain.length);
+        assertArrayEquals(Arrays.copyOf(input, Aes.BLOCK_SIZE), plain);
+
+        enc.releaseNativeStruct();
+        dec.releaseNativeStruct();
+    }
+
+    @Test
     public void reuseObject() {
 
         byte[] key = Util.h2b("2b7e151628aed2a6abf7158809cf4f3c");
@@ -454,6 +497,41 @@ public class AesTest {
         /* free again */
         enc.releaseNativeStruct();
         dec.releaseNativeStruct();
+    }
+
+    @Test
+    public void updateWithInvalidLengthShouldThrow() {
+
+        byte[] key = Util.h2b("2b7e151628aed2a6abf7158809cf4f3c");
+        byte[] iv = Util.h2b("000102030405060708090A0B0C0D0E0F");
+
+        Aes enc = new Aes();
+        enc.setKey(key, iv, Aes.ENCRYPT_MODE);
+
+        byte[] in = new byte[Aes.BLOCK_SIZE];
+
+        try {
+            enc.update(null, 0, Aes.BLOCK_SIZE);
+            fail("null input should throw");
+        } catch (WolfCryptException e) {
+            /* expected */
+        }
+
+        try {
+            enc.update(in, 0, -1);
+            fail("negative length should throw");
+        } catch (WolfCryptException e) {
+            /* expected */
+        }
+
+        try {
+            enc.update(in, Aes.BLOCK_SIZE, Aes.BLOCK_SIZE);
+            fail("offset plus length beyond input should throw");
+        } catch (WolfCryptException e) {
+            /* expected */
+        }
+
+        enc.releaseNativeStruct();
     }
 
     @Test
@@ -509,6 +587,29 @@ public class AesTest {
             /* expected */
         }
 
+        /* Test padPKCS7() with negative block size */
+        for (int len : new int[] { 5, 32 }) {
+            try {
+                padded = Aes.padPKCS7(new byte[len], -16);
+                fail("negative block size should throw WolfCryptException");
+            } catch (WolfCryptException e) {
+                /* expected */
+            }
+        }
+
+        /* Test padPKCS7() with block size above PKCS#7 limit of 255 */
+        try {
+            padded = Aes.padPKCS7(new byte[10], 256);
+            fail("block size above 255 should throw WolfCryptException");
+        } catch (WolfCryptException e) {
+            /* expected */
+        }
+
+        /* Test padPKCS7() with largest valid block size */
+        padded = Aes.padPKCS7(new byte[10], 255);
+        assertEquals(255, padded.length);
+        assertEquals(245, padded[254] & 0xff);
+
         /* Test unPadPKCS7() with null input */
         try {
             unpadded = Aes.unPadPKCS7(null, Aes.BLOCK_SIZE);
@@ -531,6 +632,25 @@ public class AesTest {
             input = new byte[10];
             unpadded = Aes.unPadPKCS7(input, 0);
             fail("zero length block size should throw WolfCryptException");
+        } catch (WolfCryptException e) {
+            /* expected */
+        }
+
+        /* Test unPadPKCS7() with negative block size */
+        try {
+            input = new byte[10];
+            unpadded = Aes.unPadPKCS7(input, -1);
+            fail("negative block size should throw WolfCryptException");
+        } catch (WolfCryptException e) {
+            /* expected */
+        }
+
+        /* Test unPadPKCS7() with length not a multiple of block size.
+         * PKCS#7 padded data must end on a block boundary. */
+        try {
+            input = Util.h2b("000102030405060708090A0B0C0D0E0F01");
+            unpadded = Aes.unPadPKCS7(input, Aes.BLOCK_SIZE);
+            fail("non block size multiple should throw WolfCryptException");
         } catch (WolfCryptException e) {
             /* expected */
         }
@@ -670,7 +790,9 @@ public class AesTest {
         }
 
         /* wait for all threads to complete */
-        latch.await();
+        assertTrue("timed out waiting for threads to finish",
+            latch.await(120, TimeUnit.SECONDS));
+        service.shutdown();
 
         /* compare all digests, all should be the same across threads */
         Iterator<Integer> listIterator = results.iterator();

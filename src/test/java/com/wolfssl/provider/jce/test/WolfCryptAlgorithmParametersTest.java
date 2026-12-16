@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -29,6 +29,7 @@ import org.junit.runner.Description;
 import org.junit.Test;
 import org.junit.BeforeClass;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.math.BigInteger;
 import java.security.Security;
@@ -47,8 +48,10 @@ import java.security.spec.MGF1ParameterSpec;
 import javax.crypto.spec.DHParameterSpec;
 import javax.crypto.spec.IvParameterSpec;
 
+import com.wolfssl.wolfcrypt.FeatureDetect;
 import com.wolfssl.provider.jce.WolfCryptProvider;
 import com.wolfssl.wolfcrypt.test.TimedTestWatcher;
+import com.wolfssl.wolfcrypt.test.Util;
 
 public class WolfCryptAlgorithmParametersTest {
 
@@ -74,9 +77,11 @@ public class WolfCryptAlgorithmParametersTest {
 
         AlgorithmParameters params;
 
-        /* DH should be available */
-        params = AlgorithmParameters.getInstance("DH", "wolfJCE");
-        assertNotNull(params);
+        /* DH should be available, unless not compiled into native wolfSSL */
+        if (FeatureDetect.DhEnabled()) {
+            params = AlgorithmParameters.getInstance("DH", "wolfJCE");
+            assertNotNull(params);
+        }
 
         /* Getting a garbage algorithm should throw an exception */
         try {
@@ -94,6 +99,11 @@ public class WolfCryptAlgorithmParametersTest {
     @Test
     public void testDHParametersInitWithDHParameterSpec()
         throws Exception {
+
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
 
         /* Create known DH parameters */
         BigInteger p = new BigInteger(
@@ -130,6 +140,11 @@ public class WolfCryptAlgorithmParametersTest {
     public void testDHParametersInitWithDHParameterSpecIncludingL()
         throws Exception {
 
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
+
         BigInteger p = new BigInteger(
             "FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD1" +
             "29024E088A67CC74020BBEA63B139B22514A08798E3404DD" +
@@ -162,6 +177,11 @@ public class WolfCryptAlgorithmParametersTest {
     public void testDHParametersInitWithInvalidParameterSpec()
         throws Exception {
 
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
+
         AlgorithmParameters params =
             AlgorithmParameters.getInstance("DH", "wolfJCE");
 
@@ -182,6 +202,11 @@ public class WolfCryptAlgorithmParametersTest {
     @Test
     public void testDHParametersGetParameterSpecWithWrongClass()
         throws Exception {
+
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
 
         BigInteger p = new BigInteger("123456789");
         BigInteger g = BigInteger.valueOf(2);
@@ -217,6 +242,11 @@ public class WolfCryptAlgorithmParametersTest {
     public void testDHParametersGetParameterSpecWithNull()
         throws Exception {
 
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
+
         BigInteger p = new BigInteger("123456789");
         BigInteger g = BigInteger.valueOf(2);
         DHParameterSpec spec = new DHParameterSpec(p, g);
@@ -241,6 +271,11 @@ public class WolfCryptAlgorithmParametersTest {
     public void testDHParametersGetParameterSpecBeforeInit()
         throws Exception {
 
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
+
         AlgorithmParameters params =
             AlgorithmParameters.getInstance("DH", "wolfJCE");
 
@@ -259,6 +294,11 @@ public class WolfCryptAlgorithmParametersTest {
     @Test
     public void testDHParametersEncodingDER()
         throws Exception {
+
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
 
         BigInteger p = new BigInteger(
             "FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD1" +
@@ -303,6 +343,11 @@ public class WolfCryptAlgorithmParametersTest {
     public void testDHParametersEncodingWithFormat()
         throws Exception {
 
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
+
         BigInteger p = new BigInteger("123456789");
         BigInteger g = BigInteger.valueOf(2);
         DHParameterSpec spec = new DHParameterSpec(p, g);
@@ -331,6 +376,11 @@ public class WolfCryptAlgorithmParametersTest {
     public void testDHParametersEncodingUnsupportedFormat()
         throws Exception {
 
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
+
         BigInteger p = new BigInteger("123456789");
         BigInteger g = BigInteger.valueOf(2);
         DHParameterSpec spec = new DHParameterSpec(p, g);
@@ -353,6 +403,11 @@ public class WolfCryptAlgorithmParametersTest {
     public void testDHParametersEncodingBeforeInit()
         throws Exception {
 
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
+
         AlgorithmParameters params =
             AlgorithmParameters.getInstance("DH", "wolfJCE");
 
@@ -369,6 +424,11 @@ public class WolfCryptAlgorithmParametersTest {
     @Test
     public void testDHParametersInitWithDERBytes()
         throws Exception {
+
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
 
         /* Generate parameters to get valid DER encoding */
         AlgorithmParameterGenerator paramGen =
@@ -395,6 +455,11 @@ public class WolfCryptAlgorithmParametersTest {
     @Test
     public void testDHParametersInitWithDERBytesAndFormat()
         throws Exception {
+
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
 
         AlgorithmParameterGenerator paramGen =
             AlgorithmParameterGenerator.getInstance("DH", "wolfJCE");
@@ -430,6 +495,11 @@ public class WolfCryptAlgorithmParametersTest {
     public void testDHParametersInitWithInvalidDERBytes()
         throws Exception {
 
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
+
         AlgorithmParameters params =
             AlgorithmParameters.getInstance("DH", "wolfJCE");
 
@@ -449,6 +519,11 @@ public class WolfCryptAlgorithmParametersTest {
     public void testDHParametersInitWithUnsupportedFormat()
         throws Exception {
 
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
+
         AlgorithmParameters params =
             AlgorithmParameters.getInstance("DH", "wolfJCE");
 
@@ -466,6 +541,11 @@ public class WolfCryptAlgorithmParametersTest {
     @Test
     public void testDHParametersToString()
         throws Exception {
+
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
 
         BigInteger p = new BigInteger("123456789");
         BigInteger g = BigInteger.valueOf(2);
@@ -486,6 +566,11 @@ public class WolfCryptAlgorithmParametersTest {
     public void testDHParametersToStringBeforeInit()
         throws Exception {
 
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
+
         AlgorithmParameters params =
             AlgorithmParameters.getInstance("DH", "wolfJCE");
 
@@ -501,6 +586,11 @@ public class WolfCryptAlgorithmParametersTest {
     @Test
     public void testDHParametersInteropWithSunJCE()
         throws Exception {
+
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
 
         /* Generate parameters with wolfJCE */
         AlgorithmParameterGenerator wolfParamGen =
@@ -549,10 +639,15 @@ public class WolfCryptAlgorithmParametersTest {
     public void testDHParametersRoundTrip()
         throws Exception {
 
-        /* Test multiple round trips: spec -> params -> encoded ->
-         * params -> spec.
-         * NOTE: The 'l' parameter is not preserved through encoding/decoding
-         * since standard DH ASN.1 encoding only includes p and g. */
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
+
+        /* Test multiple round trips: spec->params->encoded->params->spec.
+         * This spec has no private-value length, so only p and g are encoded.
+         * Preservation of a nonzero 'l' is covered by
+         * testDHParametersEncodingPreservesL. */
         BigInteger p = new BigInteger(
             "FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD1" +
             "29024E088A67CC74020BBEA63B139B22514A08798E3404DD" +
@@ -597,6 +692,201 @@ public class WolfCryptAlgorithmParametersTest {
 
         /* Verify encodings are identical */
         assertTrue(Arrays.equals(encoded1, encoded2));
+    }
+
+    @Test
+    public void testDHParametersEncodingPreservesL()
+        throws Exception {
+
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
+
+        BigInteger p = new BigInteger(
+            "FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD1" +
+            "29024E088A67CC74020BBEA63B139B22514A08798E3404DD" +
+            "EF9519B3CD3A431B302B0A6DF25F14374FE1356D6D51C245" +
+            "E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7ED" +
+            "EE386BFB5A899FA5AE9F24117C4B1FE649286651ECE45B3D" +
+            "C2007CB8A163BF0598DA48361C55D39A69163FA8FD24CF5F" +
+            "83655D23DCA3AD961C62F356208552BB9ED529077096966D" +
+            "670C354E4ABC9804F1746C08CA18217C32905E462E36CE3B" +
+            "E39E772C180E86039B2783A2EC07A28FB5C55DF06F4C52C9" +
+            "DE2BCBF6955817183995497CEA956AE515D2261898FA0510" +
+            "15728E5A8AACAA68FFFFFFFFFFFFFFFF", 16);
+        BigInteger g = BigInteger.valueOf(2);
+        int l = 256;
+
+        /* A nonzero private-value length must survive encode->decode as the
+         * optional third PKCS#3 INTEGER, otherwise the params change on
+         * round trip. */
+        DHParameterSpec spec = new DHParameterSpec(p, g, l);
+
+        AlgorithmParameters params1 =
+            AlgorithmParameters.getInstance("DH", "wolfJCE");
+        params1.init(spec);
+        byte[] encoded = params1.getEncoded();
+
+        AlgorithmParameters params2 =
+            AlgorithmParameters.getInstance("DH", "wolfJCE");
+        params2.init(encoded);
+
+        DHParameterSpec decodedSpec =
+            params2.getParameterSpec(DHParameterSpec.class);
+        assertEquals(p, decodedSpec.getP());
+        assertEquals(g, decodedSpec.getG());
+        assertEquals(l, decodedSpec.getL());
+
+        /* Re-encoding the decoded parameters must reproduce identical DER */
+        assertTrue(Arrays.equals(encoded, params2.getEncoded()));
+
+        /* A spec with l == 0 must not emit the optional INTEGER, so it stays
+         * shorter than the same p and g with a nonzero l */
+        AlgorithmParameters paramsNoL =
+            AlgorithmParameters.getInstance("DH", "wolfJCE");
+        paramsNoL.init(new DHParameterSpec(p, g));
+        assertTrue("Encoding with l should be longer than without",
+            encoded.length > paramsNoL.getEncoded().length);
+    }
+
+    @Test
+    public void testDHParametersInitRejectsTrailingData()
+        throws Exception {
+
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
+
+        BigInteger p = new BigInteger(
+            "FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD1" +
+            "29024E088A67CC74020BBEA63B139B22514A08798E3404DD" +
+            "EF9519B3CD3A431B302B0A6DF25F14374FE1356D6D51C245" +
+            "E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7ED" +
+            "EE386BFB5A899FA5AE9F24117C4B1FE649286651ECE45B3D" +
+            "C2007CB8A163BF0598DA48361C55D39A69163FA8FD24CF5F" +
+            "83655D23DCA3AD961C62F356208552BB9ED529077096966D" +
+            "670C354E4ABC9804F1746C08CA18217C32905E462E36CE3B" +
+            "E39E772C180E86039B2783A2EC07A28FB5C55DF06F4C52C9" +
+            "DE2BCBF6955817183995497CEA956AE515D2261898FA0510" +
+            "15728E5A8AACAA68FFFFFFFFFFFFFFFF", 16);
+        BigInteger g = BigInteger.valueOf(2);
+
+        AlgorithmParameters params1 =
+            AlgorithmParameters.getInstance("DH", "wolfJCE");
+        params1.init(new DHParameterSpec(p, g));
+        byte[] encoded = params1.getEncoded();
+
+        /* Append a trailing byte after the declared SEQUENCE */
+        byte[] withTrailing = Arrays.copyOf(encoded, encoded.length + 1);
+
+        AlgorithmParameters params2 =
+            AlgorithmParameters.getInstance("DH", "wolfJCE");
+        try {
+            params2.init(withTrailing);
+            fail("AlgorithmParameters.init should reject trailing data " +
+                 "after the DH SEQUENCE");
+        } catch (IOException e) {
+            /* expected */
+        }
+    }
+
+    @Test
+    public void testDHParametersInitRejectsNonIntegerThirdElement()
+        throws Exception {
+
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
+
+        /* SEQUENCE { INTEGER 5, INTEGER 2, OCTET STRING } - the optional
+         * third element must be an INTEGER (0x02), an OCTET STRING (0x04)
+         * tag must be rejected */
+        byte[] der = new byte[] {
+            0x30, 0x09,
+            0x02, 0x01, 0x05,
+            0x02, 0x01, 0x02,
+            0x04, 0x01, 0x08
+        };
+
+        AlgorithmParameters params =
+            AlgorithmParameters.getInstance("DH", "wolfJCE");
+        try {
+            params.init(der);
+            fail("init should reject a non-INTEGER third element");
+        } catch (IOException e) {
+            /* expected */
+        }
+    }
+
+    @Test
+    public void testDHParametersInitRejectsOversizedPrivateValueLength()
+        throws Exception {
+
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
+
+        /* SEQUENCE { INTEGER 5, INTEGER 2, INTEGER (32-byte value) }. A
+         * 32-byte third INTEGER does not fit in a Java int, so it must be
+         * rejected rather than silently truncated. */
+        ByteArrayOutputStream contents = new ByteArrayOutputStream();
+        contents.write(new byte[] { 0x02, 0x01, 0x05 }); /* p = 5 */
+        contents.write(new byte[] { 0x02, 0x01, 0x02 }); /* g = 2 */
+        contents.write(0x02);                            /* INTEGER tag */
+        contents.write(0x20);                            /* length 32 */
+        byte[] big = new byte[32];
+        Arrays.fill(big, (byte) 0x01);
+        contents.write(big);
+
+        byte[] body = contents.toByteArray();
+        ByteArrayOutputStream der = new ByteArrayOutputStream();
+        der.write(0x30);
+        der.write(body.length);
+        der.write(body);
+
+        AlgorithmParameters params =
+            AlgorithmParameters.getInstance("DH", "wolfJCE");
+        try {
+            params.init(der.toByteArray());
+            fail("init should reject a private-value length that overflows " +
+                 "a Java int");
+        } catch (IOException e) {
+            /* expected */
+        }
+    }
+
+    @Test
+    public void testDHParametersInitRejectsFourthElement()
+        throws Exception {
+
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
+
+        /* SEQUENCE { INTEGER 5, INTEGER 2, INTEGER 8, INTEGER 9 }. PKCS#3
+         * defines at most three elements, so a fourth element is trailing
+         * data inside the SEQUENCE and must be rejected. */
+        byte[] der = new byte[] {
+            0x30, 0x0C,
+            0x02, 0x01, 0x05,
+            0x02, 0x01, 0x02,
+            0x02, 0x01, 0x08,
+            0x02, 0x01, 0x09
+        };
+
+        AlgorithmParameters params =
+            AlgorithmParameters.getInstance("DH", "wolfJCE");
+        try {
+            params.init(der);
+            fail("init should reject a fourth element inside the SEQUENCE");
+        } catch (IOException e) {
+            /* expected */
+        }
     }
 
     @Test
@@ -704,6 +994,38 @@ public class WolfCryptAlgorithmParametersTest {
             (MGF1ParameterSpec) retrievedSpec.getMGFParameters();
         assertEquals("SHA-512", mgf1Spec.getDigestAlgorithm());
         assertEquals(64, retrievedSpec.getSaltLength());
+    }
+
+    /*
+     * Malformed PSS parameters with an out of range DER field length must be
+     * rejected with IOException, not an OutOfMemoryError or
+     * NegativeArraySizeException from an oversized allocation.
+     */
+    @Test
+    public void testRSAPSSParametersRejectOversizedFieldLength()
+        throws Exception {
+
+        /* Context field [2] claims Integer.MAX_VALUE content bytes */
+        byte[] maxLen = new byte[] {
+            0x30, 0x0A, (byte)0xa2, (byte)0x84, 0x7F, (byte)0xFF,
+            (byte)0xFF, (byte)0xFF, 0x00, 0x00, 0x00, 0x00 };
+
+        /* Context field [2] claims Integer.MIN_VALUE (negative) bytes */
+        byte[] negLen = new byte[] {
+            0x30, 0x0A, (byte)0xa2, (byte)0x84, (byte)0x80, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+
+        for (byte[] bad : new byte[][] { maxLen, negLen }) {
+            AlgorithmParameters params =
+                AlgorithmParameters.getInstance("RSASSA-PSS", "wolfJCE");
+            try {
+                params.init(bad);
+                fail("init with out of range field length should throw " +
+                    "IOException");
+            } catch (IOException e) {
+                /* expected */
+            }
+        }
     }
 
     @Test
@@ -1360,6 +1682,11 @@ public class WolfCryptAlgorithmParametersTest {
     public void testDHParametersDERTruncatedSequence()
         throws Exception {
 
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
+
         /* SEQUENCE tag with length larger than data */
         byte[] bad = new byte[] { 0x30, 0x20 };
 
@@ -1376,6 +1703,11 @@ public class WolfCryptAlgorithmParametersTest {
     @Test
     public void testDHParametersDERBadSequenceTag()
         throws Exception {
+
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
 
         /* Wrong tag (0x31 = SET instead of 0x30 = SEQUENCE) */
         byte[] bad = new byte[] {
@@ -1398,6 +1730,11 @@ public class WolfCryptAlgorithmParametersTest {
     public void testDHParametersDERBadIntegerLength()
         throws Exception {
 
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
+
         /* SEQUENCE with p INTEGER length exceeding boundary */
         byte[] bad = new byte[] {
             0x30, 0x06,
@@ -1419,6 +1756,11 @@ public class WolfCryptAlgorithmParametersTest {
     public void testDHParametersDERMissingGenerator()
         throws Exception {
 
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
+
         /* SEQUENCE with only one INTEGER (missing g) */
         byte[] bad = new byte[] {
             0x30, 0x03,
@@ -1434,5 +1776,86 @@ public class WolfCryptAlgorithmParametersTest {
             /* expected */
         }
     }
-}
 
+    /**
+     * AES parameters accept an 8-byte AES Key Wrap (RFC 3394) IV as well as
+     * the 16-byte block cipher IV, matching SunJCE 17+, and reject other
+     * size on spec/DER paths.
+     */
+    @Test
+    public void testAESParametersKeyWrapIvSize() throws Exception {
+
+        if (!FeatureDetect.AesEnabled()) {
+            return;
+        }
+
+        byte[] kwIv = Util.h2b("0011223344556677");
+
+        /* 8-byte IV encodes as 04 08 <iv> and decodes back */
+        AlgorithmParameters params =
+            AlgorithmParameters.getInstance("AES", "wolfJCE");
+        params.init(new IvParameterSpec(kwIv));
+        byte[] encoded = params.getEncoded();
+        assertEquals(10, encoded.length);
+        assertEquals(0x04, encoded[0]);
+        assertEquals(0x08, encoded[1]);
+        assertArrayEquals(kwIv, Arrays.copyOfRange(encoded, 2, 10));
+
+        AlgorithmParameters decoded =
+            AlgorithmParameters.getInstance("AES", "wolfJCE");
+        decoded.init(encoded);
+        assertArrayEquals(kwIv,
+            decoded.getParameterSpec(IvParameterSpec.class).getIV());
+
+        /* 16-byte IVs still encode as 04 10 <iv> */
+        AlgorithmParameters cbc =
+            AlgorithmParameters.getInstance("AES", "wolfJCE");
+        cbc.init(new IvParameterSpec(new byte[16]));
+        assertEquals(18, cbc.getEncoded().length);
+        assertEquals(0x10, cbc.getEncoded()[1]);
+
+        /* Only 8 and 16 byte IVs are accepted by the spec path ... */
+        for (int sz : new int[] { 1, 4, 7, 9, 12, 15, 17, 24, 32 }) {
+            AlgorithmParameters bad =
+                AlgorithmParameters.getInstance("AES", "wolfJCE");
+            try {
+                bad.init(new IvParameterSpec(new byte[sz]));
+                fail("AES AlgorithmParameters should reject a " + sz +
+                    " byte IV");
+            } catch (InvalidParameterSpecException e) {
+                /* expected */
+            }
+        }
+
+        /* ... and by the DER path */
+        byte[][] badDer = {
+            /* 12 byte IV */
+            Util.h2b("040C000000000000000000000000"),
+            /* says 8, has 9 */
+            Util.h2b("0408000000000000000000"),
+            /* says 8, has 16 */
+            Util.h2b("040800000000000000000000000000000000"),
+            /* says 16, has 8 */
+            Util.h2b("04100000000000000000"),
+            /* 7 byte IV */
+            Util.h2b("040700000000000000"),
+            /* says 16, has 15 */
+            Util.h2b("0410000000000000000000000000000000"),
+            /* wrong tag */
+            Util.h2b("05080000000000000000"),
+            /* no IV bytes */
+            Util.h2b("0408")
+        };
+        for (byte[] der : badDer) {
+            AlgorithmParameters bad =
+                AlgorithmParameters.getInstance("AES", "wolfJCE");
+            try {
+                bad.init(der);
+                fail("AES AlgorithmParameters should reject encoding " +
+                    Arrays.toString(der));
+            } catch (IOException e) {
+                /* expected */
+            }
+        }
+    }
+}

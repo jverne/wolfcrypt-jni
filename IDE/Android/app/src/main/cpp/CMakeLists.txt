@@ -54,7 +54,7 @@ if ("${WOLFSSL_PKG_TYPE}" MATCHES "normal")
         # optimizations.
         add_definitions(-DWOLFSSL_JNI -DATOMIC_USER -DHAVE_PK_CALLBACKS -DERROR_QUEUE_PER_THREAD
                 -DHAVE_EX_DATA -DHAVE_CRL -DHAVE_CRL_MONITOR -DHAVE_OCSP -DHAVE_THREAD_LS
-                -DKEEP_PEER_CERT -DPERSIST_CERT_CACHE -DPERSIST_SESSION_CACHE
+                -DHAVE_GMTIME_R -DKEEP_PEER_CERT -DPERSIST_CERT_CACHE -DPERSIST_SESSION_CACHE
                 -DSESSION_CERTS -DWC_NO_ASYNC_THREADING -DWOLFSSL_ALT_CERT_CHAINS
                 -DWOLFSSL_ALT_NAMES -DWOLFSSL_ALWAYS_KEEP_SNI -DWOLFSSL_ALWAYS_VERIFY_CB
                 -DWOLFSSL_VERIFY_CB_ALL_CERTS -DWOLFSSL_ASN_PRINT -DWOLFSSL_ASN_TEMPLATE
@@ -74,11 +74,14 @@ if ("${WOLFSSL_PKG_TYPE}" MATCHES "normal")
                 -DECC_TIMING_RESISTANT -DTFM_TIMING_RESISTANT
                 -DWC_RSA_BLINDING -DWC_RSA_NO_PADDING -DWC_RSA_PSS -DWOLFSSL_PSS_LONG_SALT
                 -DHAVE_AESGCM -DGCM_TABLE_4BIT -DHAVE_CTS -DWOLFSSL_AES_DIRECT
+                -DWOLFSSL_AES_XTS -DWOLFSSL_AESXTS_STREAM
+                -DHAVE_AES_KEYWRAP
+                -DWOLFSSL_AES_CFB
                 -DHAVE_CHACHA -DHAVE_POLY1305
                 -DHAVE_DH_DEFAULT_PARAMS -DHAVE_FFDHE_2048
                 -DHAVE_HASHDRBG -DHAVE_HKDF
                 -DNO_DES3 -DNO_DES3_TLS_SUITES -DNO_DO178 -DNO_DSA -DNO_ERROR_QUEUE -DNO_MD4
-                -DNO_OLD_TLS -DNO_RC4 -DWOLFSSL_NO_SHAKE128 -DWOLFSSL_NO_SHAKE256
+                -DNO_OLD_TLS -DNO_RC4 -DWOLFSSL_SHAKE128 -DWOLFSSL_SHAKE256
 
                 -DSIZEOF_LONG=4 -DSIZEOF_LONG_LONG=8 -DWOLFSSL_CUSTOM_CONFIG
 
@@ -127,6 +130,12 @@ elseif("${WOLFSSL_PKG_TYPE}" MATCHES "fipsready")
         # application and run into the scenario where the verifyCore[] hash output
         # at runtime is empty, consider checking/increasing the size of the
         # MAX_FIPS_DATA_SZ define in 'wolfcrypt/src/fips_test.c'.
+        #
+        # NOTE: The length of the hash depends on the FIPS version. FIPS v7 (HAVE_FIPS_VERSION=7,
+        # used below) computes the in-core integrity check with HMAC-SHA-512, so the value must be
+        # 128 hex characters. FIPS v5/v6 use HMAC-SHA-256 and expect 64 hex characters. A length
+        # mismatch fails the build at the verifyCore[] size static assert in
+        # 'wolfcrypt/src/fips_test.c'.
 
         if("${ANDROID_ABI}" MATCHES "arm64-v8a")
                 # https://developer.android.com/ndk/guides/abis#arm64-v8a
@@ -153,6 +162,7 @@ elseif("${WOLFSSL_PKG_TYPE}" MATCHES "fipsready")
                 -DHAVE_GMTIME_R -DWC_AES_BLOCK_SIZE=16
                 -DWC_SHA3_128_BLOCK_SIZE=168
                 -DHAVE_CHACHA -DHAVE_POLY1305 -DHAVE_CTS
+                -DWC_JNI_NO_CMAC_FREE
                 -DWOLFSSL_WOLFSSH -DNO_DO178 -DHAVE_REPRODUCIBLE_BUILD -DWC_NO_ASYNC_THREADING
 
                 -DNO_OLD_TLS -DWOLFSSL_TLS13 -DHAVE_TLS_EXTENSIONS -DHAVE_SNI
@@ -185,7 +195,7 @@ elseif("${WOLFSSL_PKG_TYPE}" MATCHES "fipsready")
 
                 -DHAVE_AESGCM -DGCM_TABLE_4BIT -DWOLFSSL_AESGCM_STREAM -DHAVE_AESCCM
                 -DWOLFSSL_AES_COUNTER -DWOLFSSL_CMAC -DWOLFSSL_AES_OFB -DWOLFSSL_AES_CFB
-                -DWOLFSSL_AES_XTS -DWOLFSSL_AESXTS_STREAM -DWOLFSSL_AES_DIRECT
+                -DWOLFSSL_AES_XTS -DWOLFSSL_AES_DIRECT
                 -DHAVE_AES_ECB -DHAVE_AES_KEYWRAP
 
                 -DHAVE_ED25519 -DHAVE_ED25519_KEY_IMPORT -DHAVE_ED448 -DHAVE_ED448_KEY_IMPORT
@@ -260,9 +270,12 @@ list(REMOVE_ITEM TLS_SOURCES ${wolfssl_DIR}/src/ssl_api_cert.c)
 list(REMOVE_ITEM TLS_SOURCES ${wolfssl_DIR}/src/ssl_api_crl_ocsp.c)
 list(REMOVE_ITEM TLS_SOURCES ${wolfssl_DIR}/src/ssl_api_dtls.c)
 list(REMOVE_ITEM TLS_SOURCES ${wolfssl_DIR}/src/ssl_api_ext.c)
+list(REMOVE_ITEM TLS_SOURCES ${wolfssl_DIR}/src/ssl_api_hs.c)
 list(REMOVE_ITEM TLS_SOURCES ${wolfssl_DIR}/src/ssl_api_pk.c)
+list(REMOVE_ITEM TLS_SOURCES ${wolfssl_DIR}/src/ssl_api_rw.c)
 list(REMOVE_ITEM TLS_SOURCES ${wolfssl_DIR}/src/ssl_asn1.c)
 list(REMOVE_ITEM TLS_SOURCES ${wolfssl_DIR}/src/ssl_ech.c)
+list(REMOVE_ITEM TLS_SOURCES ${wolfssl_DIR}/src/ssl_err.c)
 list(REMOVE_ITEM TLS_SOURCES ${wolfssl_DIR}/src/ssl_certman.c)
 list(REMOVE_ITEM TLS_SOURCES ${wolfssl_DIR}/src/ssl_crypto.c)
 list(REMOVE_ITEM TLS_SOURCES ${wolfssl_DIR}/src/ssl_load.c)
@@ -270,6 +283,7 @@ list(REMOVE_ITEM TLS_SOURCES ${wolfssl_DIR}/src/ssl_misc.c)
 list(REMOVE_ITEM TLS_SOURCES ${wolfssl_DIR}/src/ssl_p7p12.c)
 list(REMOVE_ITEM TLS_SOURCES ${wolfssl_DIR}/src/ssl_sess.c)
 list(REMOVE_ITEM TLS_SOURCES ${wolfssl_DIR}/src/ssl_sk.c)
+list(REMOVE_ITEM TLS_SOURCES ${wolfssl_DIR}/src/ssl_tsp.c)
 list(REMOVE_ITEM TLS_SOURCES ${wolfssl_DIR}/src/x509.c)
 list(REMOVE_ITEM TLS_SOURCES ${wolfssl_DIR}/src/x509_str.c)
 
@@ -280,6 +294,7 @@ if ("${WOLFSSL_PKG_TYPE}" MATCHES "normal")
         list(REMOVE_ITEM CRYPTO_SOURCES ${wolfssl_DIR}/wolfcrypt/src/evp_pk.c)
         list(REMOVE_ITEM CRYPTO_SOURCES ${wolfssl_DIR}/wolfcrypt/src/misc.c)
         list(REMOVE_ITEM CRYPTO_SOURCES ${wolfssl_DIR}/wolfcrypt/src/asn_orig.c)
+        list(REMOVE_ITEM CRYPTO_SOURCES ${wolfssl_DIR}/wolfcrypt/src/asn_tsp.c)
 
 elseif("${WOLFSSL_PKG_TYPE}" MATCHES "fipsready")
         # FIPS Ready needs to explicitly order files for in-core integrity check to work properly.
@@ -357,11 +372,14 @@ add_library(wolfcryptjni SHARED
         ${wolfcryptjni_DIR}/jni/jni_aes.c
         ${wolfcryptjni_DIR}/jni/jni_aesccm.c
         ${wolfcryptjni_DIR}/jni/jni_aescmac.c
+        ${wolfcryptjni_DIR}/jni/jni_aescfb.c
         ${wolfcryptjni_DIR}/jni/jni_aesctr.c
         ${wolfcryptjni_DIR}/jni/jni_aescts.c
+        ${wolfcryptjni_DIR}/jni/jni_aesxts.c
         ${wolfcryptjni_DIR}/jni/jni_aesecb.c
         ${wolfcryptjni_DIR}/jni/jni_aesgcm.c
         ${wolfcryptjni_DIR}/jni/jni_aesgmac.c
+        ${wolfcryptjni_DIR}/jni/jni_aeskeywrap.c
         ${wolfcryptjni_DIR}/jni/jni_aesofb.c
         ${wolfcryptjni_DIR}/jni/jni_asn.c
         ${wolfcryptjni_DIR}/jni/jni_chacha.c
@@ -370,22 +388,29 @@ add_library(wolfcryptjni SHARED
         ${wolfcryptjni_DIR}/jni/jni_dh.c
         ${wolfcryptjni_DIR}/jni/jni_ecc.c
         ${wolfcryptjni_DIR}/jni/jni_ed25519.c
+        ${wolfcryptjni_DIR}/jni/jni_ed448.c
         ${wolfcryptjni_DIR}/jni/jni_error.c
         ${wolfcryptjni_DIR}/jni/jni_feature_detect.c
         ${wolfcryptjni_DIR}/jni/jni_fips.c
         ${wolfcryptjni_DIR}/jni/jni_hmac.c
         ${wolfcryptjni_DIR}/jni/jni_jce_wolfsslkeystore.c
+        ${wolfcryptjni_DIR}/jni/jni_lms.c
         ${wolfcryptjni_DIR}/jni/jni_logging.c
         ${wolfcryptjni_DIR}/jni/jni_md5.c
+        ${wolfcryptjni_DIR}/jni/jni_mldsa.c
+        ${wolfcryptjni_DIR}/jni/jni_mlkem.c
+        ${wolfcryptjni_DIR}/jni/jni_slhdsa.c
         ${wolfcryptjni_DIR}/jni/jni_native_struct.c
         ${wolfcryptjni_DIR}/jni/jni_pwdbased.c
         ${wolfcryptjni_DIR}/jni/jni_rng.c
         ${wolfcryptjni_DIR}/jni/jni_rsa.c
         ${wolfcryptjni_DIR}/jni/jni_sha.c
+        ${wolfcryptjni_DIR}/jni/jni_shake.c
         ${wolfcryptjni_DIR}/jni/jni_wolfcrypt.c
         ${wolfcryptjni_DIR}/jni/jni_wolfobject.c
         ${wolfcryptjni_DIR}/jni/jni_wolfssl_cert_manager.c
         ${wolfcryptjni_DIR}/jni/jni_wolfssl_x509_store_ctx.c
+        ${wolfcryptjni_DIR}/jni/jni_xmss.c
 )
 
 # set_target_properties(wolfcryptjni PROPERTIES LIBRARY_OUTPUT_DIRECTORY

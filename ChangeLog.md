@@ -1,3 +1,294 @@
+### wolfCrypt JNI Release 1.12.0 (10/29/2026)
+
+Release 1.12.0 of wolfCrypt JNI and JCE has bug fixes and new features
+including Ed25519 and Ed448 signature and key support, new cipher modes for
+AES-CFB, AES-XTS, and AES Key Wrap, and SHAKE128 and SHAKE256 digest support.
+Bug fixes correct exception and parameter handling in RSA, AES, and DH
+operations, certificate path validation and revocation checking, and WKS
+KeyStore loading. Other changes add stricter input and buffer validation,
+zeroize more key and secret material, fix FIPS wrapper issues, and refresh the
+examples and tests.
+
+**New JCE Functionality:**
+- Add Ed25519 and Ed448 Signature, KeyPairGenerator, and KeyFactory support (PR 279)
+- Add EdDSA key and cert storage to WKS KeyStore (PR 279)
+- Implement `EdECPublicKey` and `EdECPrivateKey` on JDK 15+ for SunEC key interop (PR 279)
+- Add `RSA/ECB/NoPadding` Cipher for raw RSA operations (PR 280)
+- Add AES-XTS Cipher support as `AES/XTS/NoPadding` (PR 268)
+- Add AES Key Wrap (RFC 3394) Cipher support as `AESWrap` and `AES/KW/NoPadding` (PR 269)
+- Add AES-CFB Cipher support for CFB128, CFB8, and CFB1 (PR 272)
+- Add SHAKE128 and SHAKE256 MessageDigest support (PR 274)
+
+**New JNI Functionality:**
+- Add Ed448 support via new `Ed448` class (PR 279)
+- Add DER key import/export plus context and pre-hash sign/verify to `Ed25519` (PR 279)
+- Add AES-XTS support via new `AesXts` class (PR 268)
+- Add AES Key Wrap support via new `AesKeyWrap` class (PR 269)
+- Add AES-CFB support via new `AesCfb` class (PR 272)
+- Add SHAKE128 and SHAKE256 support via new `Shake` class (PR 274)
+- Add raw RSA support via new `Rsa.direct()` method (PR 280)
+- Add `AesGcm.setIV()` and `AesGcm.encryptEx()` for native AES-GCM IV generation (PR 281)
+- Add `WolfCrypt.getDigestSize()` wrapping native `wc_HashGetDigestSize()` (PR 292)
+- Add `WolfCrypt.encryptedKeyPemToDer()` overload taking a wipeable `char[]` password (PR 277)
+
+**New Property Support:**
+- Add `wolfjce.wks.maxIterations` property to bound PBKDF2 iterations when loading WKS KeyStores (PR 275)
+
+**JNI and JCE Changes:**
+- Throw `SignatureException` for wrong-length RSA and RSA-PSS signatures in `Signature.verify()` (PR 297)
+- Throw `SignatureException` instead of `WolfCryptException` on native `Signature.sign()` errors (PR 296)
+- Reject invalid RSA key sizes and exponents at `KeyPairGenerator.initialize()` (PR 295)
+- Throw `IllegalBlockSizeException` for oversized RSA PKCS#1 v1.5 and OAEP encrypt input (PR 292)
+- Reject AES-GCM and AES-GMAC IVs under 96 bits at `init()` on FIPS v5.2.4 and v7 or later (PR 293)
+- Allow AES-GCM decrypt `Cipher.init()` with `null` parameters (PR 291)
+- Return a random IV from AES and DESede `Cipher.getParameters()` before `init()` (PR 291)
+- Return IV-carrying `AlgorithmParameters` from AES/CTS `Cipher.getParameters()` (PR 284)
+- Throw `ShortBufferException` from `Cipher.update()` before input is consumed (PR 282)
+- Include the AES-CCM auth tag in `Cipher.getOutputSize()` (PR 271)
+- Enforce 7 to 13 byte AES-CCM nonces and generate a valid one for parameterless `init()` (PR 271)
+- Throw `AEADBadTagException` on AES-CCM tag mismatch, matching AES-GCM (PR 264)
+- Return the configured AES-GMAC tag length from `Mac.getMacLength()` (PR 261)
+- Reject a mismatched PRF in PBKDF2 `SecretKeyFactory.translateKey()` (PR 271)
+- Encode DH `privateValueLength` and reject trailing data in DH `AlgorithmParameters` (PR 271)
+- Enforce the `Dh.DH_MIN_SIZE` minimum prime size on all DH `KeyFactory` imports (PR 264)
+- Fix DH `KeyAgreement.init()` ignoring the private key when given a `DHParameterSpec` (PR 258)
+- Reject a `DHParameterSpec` conflicting with the key in DH `KeyAgreement.init()` (PR 258)
+- Treat runtime-disabled native DH as unavailable in `FeatureDetect` and wolfJCE (PR 289)
+- Fix `CertPathValidator` passing certs to `PKIXCertPathChecker`s in the wrong order (PR 260)
+- Fail revocation checks with `PREFER_CRLS` and `NO_FALLBACK` when no CRL source exists (PR 265)
+- Report revoked stapled OCSP responses as `BasicReason.REVOKED` in `PKIXRevocationChecker` (PR 258)
+- Evaluate all `keySize` operators in `jdk.certpath.disabledAlgorithms` (PR 265)
+- Require native wolfSSL 5.9.2 or later for the native `CertPathBuilder` verifier (PR 271)
+- Fix `WolfSSLX509StoreCtx` treating native certificate add failures as success (PR 257)
+- Fix `WolfSSLCertManager` leaking verify callbacks on `free()` or when replaced (PR 255)
+- Fix WKS KeyStore `load()` failing on streams that return partial reads (PR 276)
+- Fix WKS KeyStore ML-DSA key and cert matching with NULL SPKI algorithm parameters (PR 276)
+- Reject a negative certificate chain count when loading a WKS KeyStore (PR 275)
+- Compare `WolfCryptPBEKey` passwords in constant time (PR 286)
+- Fix undersized DH shared secret buffer for primes over 4096 bits, such as ffdhe8192 (PR 298)
+- Fix `Dh.generateDhParams()` failing to return the generated p and g (PR 299)
+- Fix `Dh.exportKeyPair()` failures and `Dh.exportParams()` for keys without q (PR 299)
+- Fix default-salt RSA-PSS verify failing for small keys, such as RSA 1024 with SHA-512 (PR 298)
+- Throw `WolfCryptException` on operational errors in `AesGmac.verify()` and `AesCmac.verify()` (PR 256, 258)
+- Return `false` from LMS `Signature.verify()` for wrong-length signatures (PR 257)
+- Fix `AesCmac` reuse after `doFinal()` freed the native CMAC context (PR 298)
+- Fix `AesOfb` decryption when the key is set with `DECRYPT_MODE` (PR 265)
+- Fix `Aes` and `Des3` `update()` returning output sized to the full input array (PR 259)
+- Return an empty array instead of throwing from `Chacha.process()` on empty input (PR 261)
+- Fix `Ecc.getAllSupportedCurves()` returning no curves on single-curve native builds (PR 261)
+- Fix FIPS RSA, DH, and ECC JNI wrappers passing wrong sizes on big-endian platforms (PR 254)
+- Fix the FIPS error callback leaving native threads attached to the JVM (PR 259, 276)
+- Fix `Ed25519` verify availability on native sign-only and verify-only builds (PR 254)
+- Fix race between `Hmac` release and concurrent operations (PR 261)
+- Fix native context leaks when `Sha256` and other digests are re-initialized or released (PR 298)
+- Validate IV, key, and input lengths in native AES, 3DES, and ChaCha wrappers (PR 256, 264, 267)
+- Validate PBKDF password, salt, and key lengths in `Pwdbased` (PR 262, 276)
+- Reject undersized output buffers in MD5 and SHA native final wrappers (PR 257, 270, 276)
+- Use overflow-safe bounds checks in `MessageDigest.update()` and Base16 encoding (PR 255, 286)
+- Validate buffer sizes before native use in `Fips`, `Rsa`, and `Ecc` JNI wrappers (PR 257, 259, 270, 275)
+
+**Debugging Changes:**
+- Log JNI debug hex dumps only after inputs are validated (PR 256, 267, 270, 283)
+- Log the processed buffer region and size in JNI debug output (PR 259, 267)
+- Escape CR and LF characters in wolfJCE debug log messages (PR 261)
+
+**Example Changes:**
+- Add `EdDSAExample` Ed25519 and Ed448 sign and verify example (PR 279)
+- Add `AesXtsExample` AES-XTS encrypt and decrypt example (PR 268)
+- Add `AesKeyWrapExample` AES Key Wrap example (PR 269)
+- Add `AesCfbExample` AES-CFB encrypt and decrypt example (PR 272)
+- Add `ShakeExample` SHAKE128 and SHAKE256 example (PR 274)
+- Add Ed25519 and Ed448 certs and WKS KeyStores to `examples/certs` (PR 279)
+- Update expired example certs, keys, and KeyStores in `examples/certs` (PR 278)
+- Add SHAKE and EdDSA benchmarks to `CryptoBenchmark` (PR 274, 279)
+- Run example scripts from any directory and handle paths containing spaces (PR 260, 266, 287)
+- Link Android example native libraries with 16 KB page alignment for Android 15+ (PR 289)
+- Regenerate the Android example Gradle wrapper JAR with Gradle 8.4 (PR 276)
+
+**Testing Changes:**
+- Add GitHub Actions EdDSA build matrix on Linux and macOS (PR 279)
+- Add multi-release JAR layout checks to the Java module GitHub Actions workflow (PR 279)
+- Test AES-XTS non-streaming fallback with `--disable-aesxts-stream` in GitHub Actions (PR 268)
+- Enable AES Key Wrap and raw RSA in Windows Visual Studio GitHub Actions build (PR 269, 280)
+- Capture 128-character FIPS v7 core hashes in the Android FIPS Ready workflow (PR 289)
+- Add known-answer and interop tests for the new AES modes, SHAKE, and EdDSA (PR 268, 269, 272, 274, 279)
+- Add `DhFipsTest` and `EccFipsTest` round-trip tests for the FIPS JNI wrappers (PR 254)
+
+**Misc Changes:**
+- Quote `makefile.linux` install paths so `DESTDIR` and `PREFIX` can contain spaces (PR 260)
+- Fix the `rpm` target cleanup pattern and remove its environment dump (PR 282, 286)
+
+The wolfCrypt JNI/JCE Manual is available at:
+https://www.wolfssl.com/documentation/manuals/wolfcryptjni/. For build
+instructions and more details, please check the manual.
+
+### wolfCrypt JNI Release 1.11.0 (08/10/2026)
+
+Release 1.11.0 of wolfCrypt JNI and JCE changes the open source license from
+GPLv2 to GPLv3 to match native wolfSSL, and has bug fixes and new features
+including:
+
+**New JCE Functionality:**
+- Add ML-DSA (FIPS 204) Signature, KeyPairGenerator, and KeyFactory support (PR 228)
+- Add ML-KEM (FIPS 203) KeyPairGenerator KeyFactory, and KEM support (PR 232)
+- Add SLH-DSA (FIPS 205) Signature, KeyPairGenerator, and KeyFactory support (PR 235)
+- Add LMS/HSS Signature and KeyFactory support, verify only (PR 233)
+- Add XMSS/XMSS^MT Signature and KeyFactory support, verify only (PR 234)
+- Add PQC key and cert storage to WKS KeyStore (PR 228, 232, 233, 234, 235)
+- Add filtered `SUN`, `SunEC`, and `SunRsaSign` providers for hardened FIPS JREs (PR 226)
+- Add OID alias `1.2.840.10045.2.1` for EC KeyFactory (PR 230)
+
+**New JNI Functionality:**
+- Add ML-DSA (FIPS 204) support via new `MlDsa` class (PR 228)
+- Add ML-KEM (FIPS 203) support via new `MlKem` class (PR 232)
+- Add SLH-DSA (FIPS 205) support via new `SlhDsa` class (PR 235)
+- Add LMS/HSS verify support via new `Lms` class (PR 233)
+- Add XMSS/XMSS^MT verify support via new `Xmss` class (PR 234)
+
+**New Property Support:**
+- Add `wolfjce.wks.maxEntrySize` property to bound WKS KeyStore load allocations (PR 238)
+- Add `wolfssl.filtered.useOriginalNames` property to register filtered providers under original names (PR 246)
+- Add `wolfssl.filtered.*.additionalServices` properties to grant individual filtered services (PR 246)
+- Support `jdk.mlkem.pkcs8.encoding` property when encoding ML-KEM private keys (PR 232)
+
+**JNI and JCE Changes:**
+- Fix AES-GCM encryption failing with an external IV on FIPS v5.1 and later builds (PR 242)
+- Fix PBKDF2 and Ed25519/ML-DSA/ML-KEM/SLH-DSA key export failures on FIPS builds (PR 242)
+- Throw `BadPaddingException` on RSA PKCS#1 v1.5 and OAEP decrypt failures (PR 216)
+- Throw `IllegalBlockSizeException` when RSA decrypt input length does not match the modulus size (PR 216)
+- Use constant-time PKCS#7 unpadding with a uniform `BadPaddingException` (PR 237)
+- Reject AES-GCM and AES-GMAC key and IV reuse for encryption (PR 237, 240)
+- Fix caller-supplied `PSSParameterSpec` being lost during RSASSA-PSS Signature init (PR 248)
+- Fix RSA-PSS verify ignoring the caller-provided salt length (PR 236)
+- Accept legacy RSA OID `1.3.14.3.2.15` in RSA KeyFactory X.509 public key decode (PR 231)
+- Pin internal `KeyFactory` lookups to wolfJCE so generated keys keep CRT parameters (PR 215)
+- Accept `RSAPrivateKey` without `RSAPrivateCrtKey` when its PKCS#8 encoding has CRT components (PR 215)
+- Validate peer DH and ECC public keys in `KeyAgreement.doPhase()` (PR 237)
+- Reject out-of-range DH public keys at KeyFactory and X.509 import (PR 237, 245)
+- Validate EC public keys imported from raw `{x, y}` coordinates (PR 249)
+- Throw `ShortBufferException` for a negative offset in `KeyAgreement.generateSecret()` (PR 249)
+- Reject unsupported DH parameter generation sizes at `AlgorithmParameterGenerator.init()` (PR 229)
+- Reject an invalid `DHParameterSpec` at `KeyPairGenerator.initialize()` rather than at key generation (PR 248)
+- Fix potential deadlock comparing two `WolfCryptPBEKey` or `WolfCryptSecretKey` objects (PR 249)
+- Allow `equals()` and `hashCode()` after `destroy()` so destroyed keys stay usable in a Map or Set (PR 249)
+- Fix usage-scoped `jdk.certpath.disabledAlgorithms` entries acting as blanket disables (PR 240)
+- Match qualified `jdk.certpath.disabledAlgorithms` entries by algorithm name (PR 237)
+- Enforce BasicConstraints `pathLenConstraint` in the Java fallback CertPathBuilder (PR 245)
+- Enforce PKIX `maxPathLength` as a per-iteration depth budget in CertPathBuilder (PR 247)
+- Fix FIPS signature provider comparison in `WolfCryptPKIXCertPathValidator` (PR 238)
+- Fix use-after-free race in the `WolfSSLCertManager` native verify callback (PR 237)
+- Fix race on concurrent FIPS error callback access (PR 237)
+- Fix release and free race in `Curve25519`, `Ed25519`, and other `NativeStruct` subclasses (PR 237, 248)
+- Fix `convertKeyStoreToWKS()` failing on KeyStores larger than 512kB (PR 249)
+- Report password errors instead of format errors when converting a KeyStore with the wrong password (PR 249)
+- Bound allocations and enforce the exact HMAC length when loading a WKS KeyStore (PR 238)
+- Commit WKS KeyStore entries only after the HMAC integrity check passes (PR 238)
+- Throw `UnrecoverableKeyException` instead of `WolfCryptException` from `WolfSSLKeyStore` (PR 212)
+- Bound DER field lengths when parsing DH private and public keys (PR 248)
+- Reject oversized and out-of-range DER lengths in `WolfCryptASN1Util` (PR 245, 247)
+- Bound maximum PEM input size in the PEM to DER conversion functions (PR 248)
+- Fix native `authTag` buffer leak in the AES-GCM and AES-CCM encrypt wrappers (PR 236)
+- Validate caller-provided buffer sizes in the `Rsa`, `Asn`, and `WolfSSLCertManager` JNI wrappers (PR 236)
+- Fix null file and directory argument handling in `CertManagerLoadCA()` (PR 236)
+- Zeroize password, key, and secret buffers across the JNI and JCE layers (PR 212, 245, 247, 248, 249)
+- Fix JNI wrappers ignoring the caller-supplied output offset when writing results (PR 212)
+- Throw exceptions instead of returning error values on JNI wrapper failures (PR 212)
+
+**Example Changes:**
+- Add `MlDsaExample` ML-DSA sign and verify example (PR 228)
+- Add `MlKemExample` ML-KEM encapsulation and decapsulation example (PR 232)
+- Add `XmssExample` XMSS signature verification example (PR 234)
+- Add `SlhDsaExample` SLH-DSA sign and verify example (PR 235)
+- Add ML-DSA certs and WKS KeyStores to `examples/certs` (PR 228)
+- Update Android example project CMakeLists.txt file exclusion list (PR 226, 238, 241)
+- Update Android example project Gradle wrapper scripts (PR 236)
+
+**Testing Changes:**
+- Add GitHub Actions workflows covering LMS, XMSS, and SLH-DSA native build options (PR 233, 234, 235)
+- Add GitHub Actions workflow for filtered providers across JDK 8 through 25 (PR 226)
+- Add known-answer and NIST KAT tests for PQC algorithm support (PR 228, 232, 233, 234, 235)
+- Add wolfJCE and SunJCE interop tests for ML-DSA and ML-KEM (PR 228, 232)
+- GitHub workflow performance and stability improvements (PR 227, 244, 245, 249)
+
+The wolfCrypt JNI/JCE Manual is available at:
+https://www.wolfssl.com/documentation/manuals/wolfcryptjni/. For build
+instructions and more details, please check the manual.
+
+### wolfCrypt JNI Release 1.10.0 (04/15/2026)
+
+Release 1.10.0 of wolfCrypt JNI and JCE has bug fixes and new features including:
+
+**New JCE Functionality:**
+- Add Cipher `RSA/ECB/OAEPWithSHA-256AndMGF1Padding` support (PR 188)
+- Add Cipher `RSA/ECB/OAEPWithSHA-1AndMGF1Padding` support (PR 191)
+- Add Cipher `WRAP_MODE` and `UNWRAP_MODE` support for RSA-based key wrapping (PR 197)
+- Add PKIX CertPathBuilder implementation using native wolfSSL `X509_STORE` (PR 190, 192, 198, 200)
+- Add `jdk.certpath.disabledAlgorithms` enforcement to CertPathBuilder and CertPathValidator (PR 200)
+- Register default FIPS error callback in `WolfCryptProvider` for FIPS error debugging (PR 207)
+- Enrich `WolfCryptException` with FIPS module status for `FIPS_NOT_ALLOWED_E` errors (PR 207)
+
+**New JNI Functionality:**
+- Add hex string conversion via `WolfCrypt.toHexString()` and `WolfCrypt.hexStringToByteArray()` (PR 187)
+- Add PEM to DER conversion support for keys and certificates (PR 186)
+- Add `setFlags()` and `setVerificationTime()` methods to `WolfSSLX509StoreCtx` (PR 192)
+
+**New Property Support:**
+- Add `wolfssl.skipLibraryLoad` system property for custom native library loading (PR 189)
+- Add `wolfjce.ioTimeout` system property for OCSP/CRL IO timeouts (PR 199)
+
+**JNI and JCE Changes:**
+- Fix FIPS error callback lifecycle, deregister native callback in `JNI_OnUnload` (PR 203)
+- Fix Ed25519 signature verification passing message length instead of signature length (PR 205)
+- Fix `jlong` to `word32` pointer cast in `RsaFlattenPublicKey` and `RsaExportCrtKey` (PR 205)
+- Fix unsigned return value handling for `wc_RsaEncryptSize()` across RSA functions (PR 205, 206)
+- Add HMAC offset/length bounds validation for byte array and ByteBuffer variants (PR 205)
+- Improve NULL check handling in HMAC, Ed25519, Curve25519, and Pwdbased JNI wrappers (PR 205)
+- Add missing `releaseByteArray()` calls across ECC, RSA, ChaCha, and AES-GCM JNI functions (PR 205, 206)
+- Fix incorrect error code in `HmacFinal` hash size check (PR 205)
+- Return defensive copy of IV array from `engineGetIV()` (PR 205)
+- Fix `wc_ecc_import_private_raw()` not passing validated `curveId` to underlying import function (PR 206)
+- Zeroize encoded key byte array in `WolfCryptPBEKey.destroy()` (PR 206)
+- Use constant-time comparison for GMAC tag verification (PR 206)
+- Add missing AES-CTR and AES-OFB cleanup in `WolfCryptCipher.finalize()` (PR 206)
+- Fix signed integer overflow in JNI offset/length bounds checks (PR 206)
+- Add ByteBuffer bounds validation in SHA, MD5, and RNG native functions (PR 206)
+- Fix missing return after throw in SHA and MD5 copy NULL checks (PR 206)
+- Remove unused `wc_RsaPSS_VerifyInline` JNI wrapper that skipped padding check (PR 206)
+- Reduce `WC_RNG` struct allocations in `WolfCryptCipher` and `WolfCryptDhParameterGenerator` (PR 208)
+- Expand FIPS-compliant SecureRandom sanitization in `WolfCryptKeyGenerator` (PR 209)
+- Zero intermediate output buffers before free across JNI wrappers (PR 210)
+- Fix DH key export return value reset in success paths (PR 210)
+- Free internal AES struct in GMAC after use (PR 210)
+
+**Example Changes:**
+- Add `CertPathBuilder` and `CertPathValidator` example (PR 190)
+- Update Android example project CMakeLists.txt file exclusion list (PR 198, 206)
+- Add JKS to BKS KeyStore conversion script for Android testing (PR 209)
+- Migrate Android example project from `jcenter()` to `mavenCentral()` and AndroidX (PR 209)
+- Add Gradle wrapper `distributionSha256Sum` to Android example project (PR 210)
+
+**Testing Changes:**
+- Add Java 24 and 25 tests to GitHub Actions workflows (PR 193)
+- Add GitHub Actions workflow for Linux 32-bit testing with Java 17 (PR 194)
+- Add GitHub Actions workflow for UBSan undefined behavior testing (PR 195)
+- Add `ant spotbugs` target and GitHub Actions SpotBugs static analysis workflow (PR 204)
+- Add GitHub Actions workflow for Android FIPS Ready testing (PR 209)
+- Add GitHub Actions workflow for Java 9+ module (JPMS) testing (PR 196)
+- Fix threaded MessageDigest tests hanging on FIPS error (PR 207)
+- Improve JUnit test reliability for FIPS mode and CI environments (PR 209)
+- Pin Bouncy Castle dependency version with SHA-256 hash verification (PR 209)
+- Update Apache Ant CI dependency to 1.10.16 (PR 209)
+
+**Misc Changes:**
+- Add Java 9+ module support (JPMS) for `jlink` compatibility (PR 196)
+- Fix Javadoc warnings about default constructors in `WolfCryptUtil` and `Asn` (PR 201)
+- Fix code issues and warnings found by SpotBugs static analysis (PR 204)
+- Update copyright dates to 2026 (PR 185)
+
+The wolfCrypt JNI/JCE Manual is available at:
+https://www.wolfssl.com/documentation/manuals/wolfcryptjni/. For build
+instructions and more details, please check the manual.
+
 ### wolfCrypt JNI Release 1.9.0 (12/31/2025)
 
 Release 1.9.0 of wolfCrypt JNI and JCE has bug fixes and new features including:
@@ -107,7 +398,7 @@ Release 1.9.0 of wolfCrypt JNI and JCE has bug fixes and new features including:
 
 The wolfCrypt JNI/JCE Manual is available at:
 https://www.wolfssl.com/documentation/manuals/wolfcryptjni/. For build
-instructions and more details comments, please check the manual.
+instructions and more details, please check the manual.
 
 ### wolfCrypt JNI Release 1.8.0 (01/23/2025)
 
@@ -128,7 +419,7 @@ Release 1.8.0 of wolfCrypt JNI and JCE has bug fixes and new features including:
 
 The wolfCrypt JNI/JCE Manual is available at:
 https://www.wolfssl.com/documentation/manuals/wolfcryptjni/. For build
-instructions and more details comments, please check the manual.
+instructions and more details, please check the manual.
 
 ### wolfCrypt JNI Release 1.7.0 (11/11/2024)
 
@@ -152,7 +443,7 @@ Release 1.7.0 of wolfCrypt JNI and JCE has bug fixes and new features including:
 
 The wolfCrypt JNI/JCE Manual is available at:
 https://www.wolfssl.com/documentation/manuals/wolfcryptjni/. For build
-instructions and more details comments, please check the manual.
+instructions and more details, please check the manual.
 
 ### wolfCrypt JNI Release 1.6.0 (4/17/2024)
 
@@ -208,7 +499,7 @@ Release 1.6.0 of wolfCrypt JNI and JCE has bug fixes and new features including:
 
 The wolfCrypt JNI/JCE Manual is available at:
 https://www.wolfssl.com/documentation/manuals/wolfcryptjni/. For build
-instructions and more details comments, please check the manual.
+instructions and more details, please check the manual.
 
 ### wolfCrypt JNI Release 1.5.0 (11/14/2022)
 

@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -24,6 +24,8 @@ package com.wolfssl.provider.jce;
 import java.io.IOException;
 import java.io.ObjectInputStream;
 import java.util.Arrays;
+import java.util.Objects;
+import java.security.MessageDigest;
 import java.security.spec.InvalidKeySpecException;
 import javax.crypto.interfaces.PBEKey;
 
@@ -121,7 +123,7 @@ public class WolfCryptPBEKey implements PBEKey {
      *
      * @throws IllegalStateException if object has been destroyed
      */
-    public synchronized char[] getPassword() {
+    public final synchronized char[] getPassword() {
 
         checkDestroyed();
 
@@ -139,7 +141,7 @@ public class WolfCryptPBEKey implements PBEKey {
      *
      * @throws IllegalStateException if object has been destroyed
      */
-    public synchronized byte[] getSalt() {
+    public final synchronized byte[] getSalt() {
 
         checkDestroyed();
 
@@ -195,7 +197,7 @@ public class WolfCryptPBEKey implements PBEKey {
      *
      * @throws IllegalStateException if object has been destroyed
      */
-    public synchronized byte[] getEncoded() {
+    public final synchronized byte[] getEncoded() {
 
         checkDestroyed();
 
@@ -242,35 +244,52 @@ public class WolfCryptPBEKey implements PBEKey {
         }
     }
 
+    /* equals() and hashCode() do not throw after destroy(), but the hash
+     * changes when key bytes are cleared, remove from maps before destroy */
     @Override
     public synchronized int hashCode() {
         return Arrays.hashCode(encoded);
     }
 
     @Override
-    public synchronized boolean equals(Object obj) {
+    public boolean equals(Object obj) {
 
-        PBEKey pKey = null;
+        byte[] pKeyEncoded = null;
+        byte[] thisEncoded = null;
+        byte[] pKeySalt = null;
+        byte[] thisSalt = null;
+        char[] pKeyPass = null;
+        char[] thisPass = null;
+        PBEKey pKey;
 
-        synchronized (destroyedLock) {
-            if (obj == this) {
-                return true;
-            }
+        if (obj == this) {
+            return true;
+        }
 
-            if (!(obj instanceof PBEKey)) {
+        if (!(obj instanceof PBEKey)) {
+            return false;
+        }
+        pKey = (PBEKey)obj;
+
+        try {
+            pKeyEncoded = pKey.getEncoded();
+            pKeySalt = pKey.getSalt();
+            pKeyPass = pKey.getPassword();
+
+            thisEncoded = getEncoded();
+            thisSalt = getSalt();
+            thisPass = getPassword();
+
+            /* MessageDigest.isEqual() for constant-time comparison */
+            if (!MessageDigest.isEqual(pKeyEncoded, thisEncoded)) {
                 return false;
             }
-            pKey = (PBEKey)obj;
 
-            if (!Arrays.equals(pKey.getEncoded(), getEncoded())) {
+            if (!Arrays.equals(pKeySalt, thisSalt)) {
                 return false;
             }
 
-            if (!Arrays.equals(pKey.getSalt(), getSalt())) {
-                return false;
-            }
-
-            if (!Arrays.equals(pKey.getPassword(), getPassword())) {
+            if (!WolfCryptUtil.constantTimeEquals(pKeyPass, thisPass)) {
                 return false;
             }
 
@@ -278,15 +297,44 @@ public class WolfCryptPBEKey implements PBEKey {
                 return false;
             }
 
-            if (!pKey.getAlgorithm().equals(getAlgorithm())) {
+            if (!Objects.equals(pKey.getAlgorithm(), getAlgorithm())) {
                 return false;
             }
 
-            if (!pKey.getFormat().equals(getFormat())) {
+            if (!Objects.equals(pKey.getFormat(), getFormat())) {
                 return false;
             }
 
             return true;
+
+        } catch (Exception e) {
+            /* Destroyed keys cannot be compared, treat as not equal */
+            return false;
+
+        } finally {
+            if (thisEncoded != null) {
+                Arrays.fill(thisEncoded, (byte)0);
+            }
+            if (thisSalt != null) {
+                Arrays.fill(thisSalt, (byte)0);
+            }
+            if (thisPass != null) {
+                Arrays.fill(thisPass, (char)0);
+            }
+            /* WolfCryptPBEKey accessors are final and return copies which
+             * are safe to zero, other implementations may return internal
+             * references and zeroizing would destroy the key */
+            if (pKey instanceof WolfCryptPBEKey) {
+                if (pKeyEncoded != null) {
+                    Arrays.fill(pKeyEncoded, (byte)0);
+                }
+                if (pKeySalt != null) {
+                    Arrays.fill(pKeySalt, (byte)0);
+                }
+                if (pKeyPass != null) {
+                    Arrays.fill(pKeyPass, (char)0);
+                }
+            }
         }
     }
 

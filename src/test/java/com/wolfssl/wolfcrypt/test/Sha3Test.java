@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -30,6 +30,7 @@ import java.util.Iterator;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.LinkedBlockingQueue;
 
 import org.junit.Test;
@@ -52,6 +53,20 @@ public class Sha3Test {
     private ByteBuffer result = ByteBuffer.allocateDirect(Sha3.DIGEST_SIZE_512);
     private ByteBuffer expected = ByteBuffer.allocateDirect(Sha3.DIGEST_SIZE_512);
 
+    /* NIST FIPS 202 A.1 "abc" digests, indexed like sha3Types */
+    private static final int[] sha3Types = new int[] {
+        Sha3.TYPE_SHA3_224, Sha3.TYPE_SHA3_256,
+        Sha3.TYPE_SHA3_384, Sha3.TYPE_SHA3_512
+    };
+    private static final String[] sha3AbcVector = new String[] {
+        "e642824c3f8cf24ad09234ee7d3c766fc9a3a5168d0c94ad73b46fdf",
+        "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532",
+        "ec01498288516fc926459f58e2c6ad8df9b473cb0fc08c2596da7cf0e49be4b2" +
+        "98d88cea927ac7f539f1edf228376d25",
+        "b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e" +
+        "10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0"
+    };
+
     @Rule(order = Integer.MIN_VALUE)
     public TestRule watcher = TimedTestWatcher.create();
 
@@ -72,6 +87,57 @@ public class Sha3Test {
     public void constructorShouldNotInitializeNativeStruct() {
         assertEquals(NativeStruct.NULL,
                     new Sha3(Sha3.TYPE_SHA3_256).getNativeStruct());
+    }
+
+    /* Exposes protected native_final() to test its position validation */
+    private static class ExposedSha3 extends Sha3 {
+        public ExposedSha3(int hashType) {
+            super(hashType);
+        }
+        public void finalAt(ByteBuffer hash, int position) {
+            native_final(hash, position);
+        }
+    }
+
+    @Test
+    public void finalWithInvalidPositionShouldThrow() {
+        ExposedSha3 sha = new ExposedSha3(Sha3.TYPE_SHA3_256);
+        ByteBuffer hash = ByteBuffer.allocateDirect(Sha3.DIGEST_SIZE_256);
+
+        /* initialize digest state */
+        sha.update(new byte[4]);
+
+        try {
+            sha.finalAt(hash, -1);
+            fail("native_final() should have thrown for negative position");
+        } catch (WolfCryptException e) {
+            /* expected */
+        }
+
+        try {
+            sha.finalAt(hash, 1);
+            fail("native_final() should have thrown for position leaving " +
+                "less than the SHA3-256 digest size");
+        } catch (WolfCryptException e) {
+            /* expected */
+        }
+    }
+
+    @Test
+    public void updateWithWrappedOffsetAndLenShouldThrow() {
+        Sha3 sha = new Sha3(Sha3.TYPE_SHA3_256);
+        byte[] data = new byte[8];
+
+        /* offset + len wraps int arithmetic, update must reject it */
+        try {
+            sha.update(data, 1, Integer.MAX_VALUE);
+            fail("update() should have thrown for wrapped offset + len");
+        } catch (IllegalStateException e) {
+            /* init failure is not the bounds rejection */
+            throw e;
+        } catch (RuntimeException e) {
+            /* expected */
+        }
     }
 
     @Test
@@ -229,6 +295,36 @@ public class Sha3Test {
     }
 
     @Test
+    public void initResetsObjectMidStream() {
+        byte[] data = Util.h2b("616263");
+
+        for (int i = 0; i < sha3Types.length; i++) {
+            Sha3 sha = new Sha3(sha3Types[i]);
+            sha.update(new byte[] { 0x05, 0x06, 0x07, 0x08, 0x09 });
+            sha.init();
+            sha.update(data);
+            assertArrayEquals(Util.h2b(sha3AbcVector[i]), sha.digest());
+            sha.releaseNativeStruct();
+        }
+    }
+
+    @Test
+    public void reuseObjectAfterRelease() {
+        byte[] data = Util.h2b("616263");
+
+        for (int i = 0; i < sha3Types.length; i++) {
+            Sha3 sha = new Sha3(sha3Types[i]);
+            sha.update(data);
+            assertArrayEquals(Util.h2b(sha3AbcVector[i]), sha.digest());
+            sha.releaseNativeStruct();
+
+            sha.update(data);
+            assertArrayEquals(Util.h2b(sha3AbcVector[i]), sha.digest());
+            sha.releaseNativeStruct();
+        }
+    }
+
+    @Test
     public void copyObject() {
         Sha3 sha = new Sha3(Sha3.TYPE_SHA3_256);
         byte[] data = new byte[] { 0x00, 0x01, 0x02, 0x03, 0x04 };
@@ -281,7 +377,9 @@ public class Sha3Test {
         }
 
         /* wait for all threads to complete */
-        latch.await();
+        assertTrue("timed out waiting for threads to finish",
+            latch.await(120, TimeUnit.SECONDS));
+        service.shutdown();
 
         /* compare all digests, all should be the same across threads */
         Iterator<byte[]> listIterator = results.iterator();

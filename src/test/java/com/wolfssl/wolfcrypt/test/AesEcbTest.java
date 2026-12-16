@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -124,6 +124,38 @@ public class AesEcbTest {
         } catch (IllegalStateException e) {
             /* Expected behavior for BlockCipher */
         }
+    }
+
+    @Test
+    public void updateWithInvalidLengthShouldThrow() {
+
+        AesEcb enc = new AesEcb();
+        enc.setKey(KEY_128, AesEcb.ENCRYPT_MODE);
+
+        byte[] in = new byte[AesEcb.BLOCK_SIZE];
+
+        try {
+            enc.update(null, 0, AesEcb.BLOCK_SIZE);
+            fail("null input should throw");
+        } catch (WolfCryptException e) {
+            /* expected */
+        }
+
+        try {
+            enc.update(in, 0, -1);
+            fail("negative length should throw");
+        } catch (WolfCryptException e) {
+            /* expected */
+        }
+
+        try {
+            enc.update(in, AesEcb.BLOCK_SIZE, AesEcb.BLOCK_SIZE);
+            fail("offset plus length beyond input should throw");
+        } catch (WolfCryptException e) {
+            /* expected */
+        }
+
+        enc.releaseNativeStruct();
     }
 
     @Test

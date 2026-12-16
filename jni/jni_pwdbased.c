@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -26,6 +26,10 @@
 #elif !defined(__ANDROID__)
     #include <wolfssl/options.h>
 #endif
+#include <wolfssl/version.h>
+#ifdef HAVE_FIPS
+    #include <wolfssl/wolfcrypt/fips.h>
+#endif
 
 #include <wolfssl/wolfcrypt/pwdbased.h>
 #include <com_wolfssl_wolfcrypt_Pwdbased.h>
@@ -39,15 +43,26 @@ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_wolfcrypt_Pwdbased_wc_1PKCS12_1PBK
    jbyteArray saltBuf, jint sBufLen, jint iterations, jint kLen,
    jint typeH, jint id)
 {
-#if !defined(NO_PWDBASED) && defined(WOLFSSL_PKCS12)
+#if !defined(NO_PWDBASED) && defined(HAVE_PKCS12)
     int ret = 0;
     byte* pass = NULL;
     byte* salt = NULL;
     byte* outKey = NULL;
+    jboolean passIsCopy = JNI_FALSE;
+    jint passLen = 0;
+    jint saltLen = 0;
     jbyteArray result = NULL;
     (void)jcl;
 
-    if (env == NULL || kLen == 0) {
+    if (env == NULL || kLen <= 0) {
+        throwWolfCryptExceptionFromError(env, BAD_FUNC_ARG);
+        return NULL;
+    }
+
+    passLen = (passBuf != NULL) ? (*env)->GetArrayLength(env, passBuf) : 0;
+    saltLen = (saltBuf != NULL) ? (*env)->GetArrayLength(env, saltBuf) : 0;
+    if (passBufLen < 0 || passBufLen > passLen ||
+        sBufLen < 0 || sBufLen > saltLen) {
         throwWolfCryptExceptionFromError(env, BAD_FUNC_ARG);
         return NULL;
     }
@@ -60,14 +75,25 @@ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_wolfcrypt_Pwdbased_wc_1PKCS12_1PBK
     XMEMSET(outKey, 0, kLen);
 
     if (passBuf != NULL) {
-        pass = (byte*)(*env)->GetByteArrayElements(env, passBuf, NULL);
-    }
-    if (saltBuf != NULL) {
-        salt = (byte*)(*env)->GetByteArrayElements(env, saltBuf, NULL);
+        pass = (byte*)(*env)->GetByteArrayElements(env, passBuf, &passIsCopy);
+        if ((*env)->ExceptionOccurred(env)) {
+            ret = MEMORY_E;
+        }
     }
 
-    ret = wc_PKCS12_PBKDF(outKey, pass, passBufLen, salt, sBufLen,
-                          iterations, kLen, typeH, id);
+    if ((ret == 0) && (saltBuf != NULL)) {
+        salt = (byte*)(*env)->GetByteArrayElements(env, saltBuf, NULL);
+        if ((*env)->ExceptionOccurred(env)) {
+            ret = MEMORY_E;
+        }
+    }
+
+    if (ret == 0) {
+        PRIVATE_KEY_UNLOCK();
+        ret = wc_PKCS12_PBKDF(outKey, pass, passBufLen, salt, sBufLen,
+                              iterations, kLen, typeH, id);
+        PRIVATE_KEY_LOCK();
+    }
     if (ret == 0) {
         result = (*env)->NewByteArray(env, kLen);
         if (result != NULL) {
@@ -80,15 +106,34 @@ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_wolfcrypt_Pwdbased_wc_1PKCS12_1PBK
     }
 
     if (outKey != NULL) {
+    #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+        !defined(WOLFSSL_NO_FORCE_ZERO)
+        wc_ForceZero(outKey, kLen);
+    #else
         XMEMSET(outKey, 0, kLen);
+    #endif
         XFREE(outKey, NULL, DYNAMIC_TYPE_TMP_BUFFER);
     }
 
     if (pass != NULL) {
+        /* Zero native copy of password, JNI_ABORT does not copy back */
+        if ((passIsCopy == JNI_TRUE) && (passLen > 0)) {
+        #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+            !defined(WOLFSSL_NO_FORCE_ZERO)
+            wc_ForceZero(pass, passLen);
+        #else
+            XMEMSET(pass, 0, passLen);
+        #endif
+        }
         (*env)->ReleaseByteArrayElements(env, passBuf, (jbyte*)pass, JNI_ABORT);
     }
     if (salt != NULL) {
         (*env)->ReleaseByteArrayElements(env, saltBuf, (jbyte*)salt, JNI_ABORT);
+    }
+
+    if ((*env)->ExceptionOccurred(env)) {
+        /* Leave the pending OutOfMemoryError in place */
+        return NULL;
     }
 
     if (ret != 0) {
@@ -122,10 +167,21 @@ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_wolfcrypt_Pwdbased_wc_1PBKDF2
     byte* pass = NULL;
     byte* salt = NULL;
     byte* outKey = NULL;
+    jboolean passIsCopy = JNI_FALSE;
+    jint passLen = 0;
+    jint saltLen = 0;
     jbyteArray result = NULL;
     (void)jcl;
 
-    if (env == NULL || kLen == 0) {
+    if (env == NULL || kLen <= 0) {
+        throwWolfCryptExceptionFromError(env, BAD_FUNC_ARG);
+        return NULL;
+    }
+
+    passLen = (passBuf != NULL) ? (*env)->GetArrayLength(env, passBuf) : 0;
+    saltLen = (saltBuf != NULL) ? (*env)->GetArrayLength(env, saltBuf) : 0;
+    if (passBufLen < 0 || passBufLen > passLen ||
+        sBufLen < 0 || sBufLen > saltLen) {
         throwWolfCryptExceptionFromError(env, BAD_FUNC_ARG);
         return NULL;
     }
@@ -138,15 +194,25 @@ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_wolfcrypt_Pwdbased_wc_1PBKDF2
     XMEMSET(outKey, 0, kLen);
 
     if ((passBuf != NULL) && (passBufLen > 0)) {
-        pass = (byte*)(*env)->GetByteArrayElements(env, passBuf, NULL);
+        pass = (byte*)(*env)->GetByteArrayElements(env, passBuf, &passIsCopy);
+        if ((*env)->ExceptionOccurred(env)) {
+            ret = MEMORY_E;
+        }
     }
 
-    if (saltBuf != NULL) {
+    if ((ret == 0) && (saltBuf != NULL)) {
         salt = (byte*)(*env)->GetByteArrayElements(env, saltBuf, NULL);
+        if ((*env)->ExceptionOccurred(env)) {
+            ret = MEMORY_E;
+        }
     }
 
-    ret = wc_PBKDF2(outKey, pass, passBufLen, salt, sBufLen,
-                    iterations, kLen, hashType);
+    if (ret == 0) {
+        PRIVATE_KEY_UNLOCK();
+        ret = wc_PBKDF2(outKey, pass, passBufLen, salt, sBufLen,
+                        iterations, kLen, hashType);
+        PRIVATE_KEY_LOCK();
+    }
     if (ret == 0) {
         result = (*env)->NewByteArray(env, kLen);
         if (result != NULL) {
@@ -159,15 +225,34 @@ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_wolfcrypt_Pwdbased_wc_1PBKDF2
     }
 
     if (outKey != NULL) {
+    #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+        !defined(WOLFSSL_NO_FORCE_ZERO)
+        wc_ForceZero(outKey, kLen);
+    #else
         XMEMSET(outKey, 0, kLen);
+    #endif
         XFREE(outKey, NULL, DYNAMIC_TYPE_TMP_BUFFER);
     }
 
     if (pass != NULL) {
+        /* Zero native copy of password, JNI_ABORT does not copy back */
+        if ((passIsCopy == JNI_TRUE) && (passLen > 0)) {
+        #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+            !defined(WOLFSSL_NO_FORCE_ZERO)
+            wc_ForceZero(pass, passLen);
+        #else
+            XMEMSET(pass, 0, passLen);
+        #endif
+        }
         (*env)->ReleaseByteArrayElements(env, passBuf, (jbyte*)pass, JNI_ABORT);
     }
     if (salt != NULL) {
         (*env)->ReleaseByteArrayElements(env, saltBuf, (jbyte*)salt, JNI_ABORT);
+    }
+
+    if ((*env)->ExceptionOccurred(env)) {
+        /* Leave the pending OutOfMemoryError in place */
+        return NULL;
     }
 
     if (ret != 0) {
@@ -181,7 +266,7 @@ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_wolfcrypt_Pwdbased_wc_1PBKDF2
     (void)jcl;
     (void)passBuf;
     (void)passBufLen;
-    (void)salt;
+    (void)saltBuf;
     (void)sBufLen;
     (void)iterations;
     (void)kLen;

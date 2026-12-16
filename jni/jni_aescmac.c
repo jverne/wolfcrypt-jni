@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -26,7 +26,9 @@
 #elif !defined(__ANDROID__)
     #include <wolfssl/options.h>
 #endif
+#include <wolfssl/version.h>
 #include <wolfssl/wolfcrypt/cmac.h>
+#include <wolfssl/wolfcrypt/memory.h>
 
 #include <com_wolfssl_wolfcrypt_AesCmac.h>
 #include <wolfcrypt_jni_NativeStruct.h>
@@ -34,6 +36,15 @@
 
 /* #define WOLFCRYPT_JNI_DEBUG_ON */
 #include <wolfcrypt_jni_debug.h>
+
+/* Define WC_JNI_NO_CMAC_FREE to build against a native wolfCrypt FIPS module
+ * that reports FIPS v6+ but whose Cmac struct has no 'type' member and which
+ * does not provide wc_CmacFree() (ex: wolfSSL 5.9.2 commercial FIPS). */
+#if (LIBWOLFSSL_VERSION_HEX >= 0x05006006) && (!defined(HAVE_FIPS) || \
+    (defined(HAVE_FIPS_VERSION) && (HAVE_FIPS_VERSION >= 6))) && \
+    !defined(WC_JNI_NO_CMAC_FREE)
+    #define WC_JNI_CMAC_HAVE_FREE
+#endif
 
 JNIEXPORT jlong JNICALL Java_com_wolfssl_wolfcrypt_AesCmac_mallocNativeStruct_1internal(
     JNIEnv* env, jobject this)
@@ -92,10 +103,19 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_AesCmac_native_1free(
     LogStr("free Cmac %p\n", cmac);
 
     if (cmac) {
-        /* Only clear the CMAC struct - do NOT free the memory here.
-         * The base class NativeStruct.xfree() will handle the actual
-         * memory deallocation to avoid double-free. */
+        /* Release and zeroize CMAC context contents, not freeing the
+         * memory since base class NativeStruct.xfree() will handle that
+         * deallocation. */
+#ifdef WC_JNI_CMAC_HAVE_FREE
+        if (cmac->type == WC_CMAC_AES) {
+            wc_CmacFree(cmac);
+        }
+        else {
+            XMEMSET(cmac, 0, sizeof(Cmac));
+        }
+#else
         XMEMSET(cmac, 0, sizeof(Cmac));
+#endif
     }
 #else
     throwNotCompiledInException(env);
@@ -110,6 +130,7 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_AesCmac_wc_1CmacSetKey(
     Cmac* cmac = NULL;
     byte* key  = NULL;
     word32 keySz = 0;
+    jboolean keyIsCopy = JNI_FALSE;
 
     cmac = (Cmac*) getNativeStruct(env, this);
     if ((*env)->ExceptionOccurred(env)) {
@@ -117,12 +138,19 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_AesCmac_wc_1CmacSetKey(
         return;
     }
 
-    key   = getByteArray(env, key_object);
+    key   = getByteArrayIsCopy(env, key_object, &keyIsCopy);
     keySz = getByteArrayLength(env, key_object);
 
     if (!cmac || !key) {
         ret = BAD_FUNC_ARG;
     } else {
+#ifdef WC_JNI_CMAC_HAVE_FREE
+        /* Free any active context first, reset() and repeated setKey() calls
+         * reinitialize the same struct */
+        if (cmac->type == WC_CMAC_AES) {
+            wc_CmacFree(cmac);
+        }
+#endif
         /* Initialize CMAC with the provided key */
         ret = wc_InitCmac(cmac, key, keySz, WC_CMAC_AES, NULL);
     }
@@ -132,6 +160,7 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_AesCmac_wc_1CmacSetKey(
 
     LogStr("wc_InitCmac(cmac=%p, key, %d) = %d\n", cmac, keySz, ret);
 
+    zeroizeByteArrayCopy(key, keySz, keyIsCopy);
     releaseByteArray(env, key_object, key, JNI_ABORT);
 #else
     throwNotCompiledInException(env);
@@ -193,8 +222,9 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_AesCmac_wc_1CmacUpdate___3BII(
         throwWolfCryptExceptionFromError(env, ret);
 
     LogStr("wc_CmacUpdate(cmac=%p, data, length) = %d\n", cmac, ret);
-    LogStr("data[%u]: [%p]\n", (word32)length, data + offset);
-    LogHex((byte*) data, offset, length);
+    if (ret == 0) {
+        LogStr("data[%u]: [%p]\n", (word32)length, data + offset);
+    }
 
     releaseByteArray(env, data_object, data, JNI_ABORT);
 #else
@@ -232,8 +262,9 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_AesCmac_wc_1CmacUpdate__Ljava_
         throwWolfCryptExceptionFromError(env, ret);
 
     LogStr("wc_CmacUpdate(cmac=%p, data, length) = %d\n", cmac, ret);
-    LogStr("data[%u]: [%p]\n", (word32)length, data + offset);
-    LogHex((byte*) data, offset, length);
+    if (ret == 0) {
+        LogStr("data[%u]: [%p]\n", (word32)length, data + offset);
+    }
 #else
     throwNotCompiledInException(env);
 #endif
@@ -274,7 +305,12 @@ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_wolfcrypt_AesCmac_wc_1CmacFinal(
 
     LogStr("wc_CmacFinal(cmac=%p, result) = %d\n", cmac, ret);
     LogStr("result[%u]: [%p]\n", (word32)macSz, tmp);
-    LogHex(tmp, 0, macSz);
+    #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+        !defined(WOLFSSL_NO_FORCE_ZERO)
+        wc_ForceZero(tmp, sizeof(tmp));
+    #else
+        XMEMSET(tmp, 0, sizeof(tmp));
+    #endif
 #else
     throwNotCompiledInException(env);
 #endif
@@ -292,9 +328,11 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_AesCmac_wc_1AesCmacGenerate(
     byte* key = NULL;
     byte* mac = NULL;
     word32 actualDataSz, actualKeySz, actualMacArraySz;
+    jboolean keyIsCopy = JNI_FALSE;
 
     data = getByteArray(env, data_object);
-    key = getByteArray(env, key_object);
+    key = getByteArrayIsCopy(env, key_object, &keyIsCopy);
+    actualKeySz = getByteArrayLength(env, key_object);
     mac = getByteArray(env, mac_object);
 
     if (data == NULL || key == NULL || mac == NULL) {
@@ -304,7 +342,6 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_AesCmac_wc_1AesCmacGenerate(
     if (ret == 0) {
         /* Validate size parameters against actual array sizes */
         actualDataSz = getByteArrayLength(env, data_object);
-        actualKeySz = getByteArrayLength(env, key_object);
         actualMacArraySz = getByteArrayLength(env, mac_object);
 
         if (dataSz < 0 || keySz < 0 || macSz < 0 ||
@@ -331,12 +368,20 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_AesCmac_wc_1AesCmacGenerate(
             (*env)->SetByteArrayRegion(env, mac_object, 0, copySize,
                 (const jbyte*) tmp);
         }
+
+    #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+        !defined(WOLFSSL_NO_FORCE_ZERO)
+        wc_ForceZero(tmp, sizeof(tmp));
+    #else
+        XMEMSET(tmp, 0, sizeof(tmp));
+    #endif
     }
 
     LogStr("wc_AesCmacGenerate(data=%p, dataSz=%d, key=%p, keySz=%d) = %d\n",
            data, dataSz, key, keySz, ret);
 
     releaseByteArray(env, data_object, data, JNI_ABORT);
+    zeroizeByteArrayCopy(key, actualKeySz, keyIsCopy);
     releaseByteArray(env, key_object, key, JNI_ABORT);
     releaseByteArray(env, mac_object, mac, JNI_ABORT);
 
@@ -357,10 +402,12 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_AesCmac_wc_1AesCmacVerify(
     byte* data = NULL;
     byte* key = NULL;
     word32 actualMacSz, actualDataSz, actualKeySz;
+    jboolean keyIsCopy = JNI_FALSE;
 
     mac = getByteArray(env, mac_object);
     data = getByteArray(env, data_object);
-    key = getByteArray(env, key_object);
+    key = getByteArrayIsCopy(env, key_object, &keyIsCopy);
+    actualKeySz = getByteArrayLength(env, key_object);
 
     if (mac == NULL || data == NULL || key == NULL) {
         ret = BAD_FUNC_ARG;
@@ -370,7 +417,6 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_AesCmac_wc_1AesCmacVerify(
         /* Validate size parameters against actual array sizes */
         actualMacSz = getByteArrayLength(env, mac_object);
         actualDataSz = getByteArrayLength(env, data_object);
-        actualKeySz = getByteArrayLength(env, key_object);
 
         if (macSz < 0 || dataSz < 0 || keySz < 0 ||
             (word32)macSz > actualMacSz ||
@@ -386,10 +432,10 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_AesCmac_wc_1AesCmacVerify(
 
     LogStr("wc_AesCmacVerify(mac=%p, macSz=%d, data=%p, dataSz=%d, "
         "key=%p, keySz=%d) = %d\n", mac, macSz, data, dataSz, key, keySz, ret);
-    LogHex(mac, 0, macSz);
 
     releaseByteArray(env, mac_object, mac, JNI_ABORT);
     releaseByteArray(env, data_object, data, JNI_ABORT);
+    zeroizeByteArrayCopy(key, actualKeySz, keyIsCopy);
     releaseByteArray(env, key_object, key, JNI_ABORT);
 
     return ret;

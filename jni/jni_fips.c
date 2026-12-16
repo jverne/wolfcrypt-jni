@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -29,19 +29,40 @@
 
 #ifdef HAVE_FIPS
     #include <wolfssl/wolfcrypt/error-crypt.h>
+    #include <wolfssl/wolfcrypt/wc_port.h>
     #include <wolfssl/wolfcrypt/fips_test.h>
     #include <wolfssl/wolfcrypt/aes.h>
     #include <wolfssl/wolfcrypt/des3.h>
     #include <wolfssl/wolfcrypt/sha.h>
     #include <wolfssl/wolfcrypt/sha256.h>
     #include <wolfssl/wolfcrypt/sha512.h>
+    #include <wolfssl/wolfcrypt/md5.h>
     #include <wolfssl/wolfcrypt/hmac.h>
     #include <wolfssl/wolfcrypt/rsa.h>
     #include <wolfssl/wolfcrypt/dh.h>
     #include <wolfssl/wolfcrypt/ecc.h>
+
+    #ifdef NO_OLD_WC_NAMES
+        #ifndef NO_MD5
+            #define MD5_DIGEST_SIZE WC_MD5_DIGEST_SIZE
+        #endif
+        #ifndef NO_SHA
+            #define SHA_DIGEST_SIZE WC_SHA_DIGEST_SIZE
+        #endif
+        #ifndef NO_SHA256
+            #define SHA256_DIGEST_SIZE WC_SHA256_DIGEST_SIZE
+        #endif
+        #ifdef WOLFSSL_SHA384
+            #define SHA384_DIGEST_SIZE WC_SHA384_DIGEST_SIZE
+        #endif
+        #ifdef WOLFSSL_SHA512
+            #define SHA512_DIGEST_SIZE WC_SHA512_DIGEST_SIZE
+        #endif
+    #endif
 #endif
 
 #include <stdio.h>
+#include <stdint.h>
 
 #include <com_wolfssl_wolfcrypt_WolfCrypt.h>
 #include <com_wolfssl_wolfcrypt_Fips.h>
@@ -54,7 +75,28 @@
 #ifdef HAVE_FIPS
 extern JavaVM* g_vm;
 static jobject g_errCb;
+
+/* Mutex protecting g_errCb against concurrent access from NativeErrorCallback,
+ * wolfCrypt_1SetCb_1fips, and the cleanup path. */
+static wolfSSL_Mutex g_fipsCbMutex;
+static int g_fipsCbMutexInit = 0;
 #endif
+
+/* Initialize the FIPS callback mutex. Called from JNI_OnLoad() so it is set
+ * up before any FIPS callback operations. Returns 0 on success, negative on
+ * error. No-op in non-FIPS builds. */
+int wolfCrypt_JNI_FipsCb_init(void)
+{
+#ifdef HAVE_FIPS
+    if (!g_fipsCbMutexInit) {
+        if (wc_InitMutex(&g_fipsCbMutex) != 0) {
+            return -1;
+        }
+        g_fipsCbMutexInit = 1;
+    }
+#endif
+    return 0;
+}
 
 /* Deregister native FIPS callback and free global ref. Called from
  * JNI_OnUnload in jni_native_struct.c. Logic here so we can access g_errCb. */
@@ -63,9 +105,18 @@ void wolfCrypt_JNI_FipsCb_cleanup(JNIEnv* env)
 #ifdef HAVE_FIPS
     wolfCrypt_SetCb_fips(NULL);
 
-    if (env != NULL && g_errCb != NULL) {
-        (*env)->DeleteGlobalRef(env, g_errCb);
-        g_errCb = NULL;
+    if (g_fipsCbMutexInit) {
+        if (wc_LockMutex(&g_fipsCbMutex) == 0) {
+            if (env != NULL && g_errCb != NULL) {
+                (*env)->DeleteGlobalRef(env, g_errCb);
+            }
+            g_errCb = NULL;
+            wc_UnLockMutex(&g_fipsCbMutex);
+        }
+
+        /* Do not wc_FreeMutex(&g_fipsCbMutex) here. NativeErrorCallback
+         * may still lock this process-wide static mutex concurrently
+         * during JNI_OnUnload(), so leave it initialized for process life. */
     }
 #else
     (void)env;
@@ -75,11 +126,13 @@ void wolfCrypt_JNI_FipsCb_cleanup(JNIEnv* env)
 void NativeErrorCallback(const int ok, const int err, const char * const hash)
 {
 #ifdef HAVE_FIPS
-    JNIEnv* env;
-    jclass class;
-    jmethodID method;
+    JNIEnv* env = NULL;
+    jobject localCb = NULL;
+    jclass class = NULL;
+    jmethodID method = NULL;
     jint ret;
-    jstring hashStr;
+    jstring hashStr = NULL;
+    int needsDetach = 0;
 
     if (g_vm == NULL) {
         return;
@@ -96,60 +149,61 @@ void NativeErrorCallback(const int ok, const int err, const char * const hash)
             printf("Failed to attach JNIEnv to thread\n");
             return;
         }
+        needsDetach = 1;
     }
     else if (ret != JNI_OK) {
         printf("Unable to get JNIEnv from JavaVM\n");
         return;
     }
 
-    /* Return silently if stored callback ref is NULL or invalid */
-    if (g_errCb == NULL) {
-        return;
+    /* Take our own local reference to the callback while holding the mutex,
+     * so a concurrent wolfCrypt_1SetCb_1fips() cannot free the global
+     * reference while we use it. The rest of this function uses only the
+     * local reference and never touches g_errCb again. */
+    if (!g_fipsCbMutexInit) {
+        printf("FIPS callback mutex not initialized, error callback skipped\n");
     }
-
-    if (JNIGlobalRefType != (*env)->GetObjectRefType(env, g_errCb)) {
-        if ((*env)->ExceptionOccurred(env)) {
-            (*env)->ExceptionDescribe(env);
-            (*env)->ExceptionClear(env);
+    else if (wc_LockMutex(&g_fipsCbMutex) == 0) {
+        if (g_errCb != NULL &&
+            (*env)->GetObjectRefType(env, g_errCb) == JNIGlobalRefType) {
+            localCb = (*env)->NewLocalRef(env, g_errCb);
         }
-        return;
+        wc_UnLockMutex(&g_fipsCbMutex);
+    }
+    else {
+        printf("Unable to lock FIPS callback mutex, error callback skipped\n");
     }
 
-    class = (*env)->GetObjectClass(env, g_errCb);
-    if (!class) {
-        if ((*env)->ExceptionOccurred(env)) {
-            (*env)->ExceptionDescribe(env);
-            (*env)->ExceptionClear(env);
-        }
-        return;
+    /* Each step needs the previous one, all paths reach the cleanup below */
+    if (localCb != NULL) {
+        class = (*env)->GetObjectClass(env, localCb);
     }
-
-    method = (*env)->GetMethodID(env, class, "errorCallback",
-        "(IILjava/lang/String;)V");
-    if (!method) {
-        if ((*env)->ExceptionOccurred(env)) {
-            (*env)->ExceptionDescribe(env);
-            (*env)->ExceptionClear(env);
-        }
-        return;
+    if (class != NULL) {
+        method = (*env)->GetMethodID(env, class, "errorCallback",
+            "(IILjava/lang/String;)V");
     }
-
-    hashStr = (*env)->NewStringUTF(env, hash);
-    if (!hashStr) {
-        if ((*env)->ExceptionOccurred(env)) {
-            (*env)->ExceptionDescribe(env);
-            (*env)->ExceptionClear(env);
-        }
-        return;
+    if (method != NULL) {
+        hashStr = (*env)->NewStringUTF(env, hash);
     }
-
-    (*env)->CallVoidMethod(env, g_errCb, method, ok, err, hashStr);
-
-    (*env)->DeleteLocalRef(env, hashStr);
+    if (hashStr != NULL) {
+        (*env)->CallVoidMethod(env, localCb, method, ok, err, hashStr);
+        (*env)->DeleteLocalRef(env, hashStr);
+    }
 
     if ((*env)->ExceptionOccurred(env)) {
         (*env)->ExceptionDescribe(env);
         (*env)->ExceptionClear(env);
+    }
+
+    if (class != NULL) {
+        (*env)->DeleteLocalRef(env, class);
+    }
+    if (localCb != NULL) {
+        (*env)->DeleteLocalRef(env, localCb);
+    }
+
+    if (needsDetach) {
+        (*g_vm)->DetachCurrentThread(g_vm);
     }
 #endif
 }
@@ -158,24 +212,46 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Fips_wolfCrypt_1SetCb_1fips(
     JNIEnv* env, jclass class, jobject callback)
 {
 #ifdef HAVE_FIPS
+    jobject newRef = NULL;
+
+    /* Ensure mutex is initialized, normally done in JNI_OnLoad() */
+    if (!g_fipsCbMutexInit && wolfCrypt_JNI_FipsCb_init() != 0) {
+        throwWolfCryptException(env,
+            "Failed to initialize FIPS callback mutex");
+        return;
+    }
+
     /* Unregister native callback */
     wolfCrypt_SetCb_fips(NULL);
 
-    /* Free previous callback global ref if set */
-    if (g_errCb != NULL) {
-        (*env)->DeleteGlobalRef(env, g_errCb);
-        g_errCb = NULL;
-    }
-
+    /* Create the new global ref before taking the lock */
     if (callback != NULL) {
-        g_errCb = (*env)->NewGlobalRef(env, callback);
-        if (g_errCb != NULL) {
-            wolfCrypt_SetCb_fips(NativeErrorCallback);
-        }
-        else {
+        newRef = (*env)->NewGlobalRef(env, callback);
+        if (newRef == NULL) {
             throwWolfCryptException(env,
                 "Failed to store global error callback");
+            return;
         }
+    }
+
+    /* Swap in the new ref under the mutex, freeing the previous one. Doing
+     * this as one critical section prevents a double free when two callers
+     * race. */
+    if (wc_LockMutex(&g_fipsCbMutex) != 0) {
+        if (newRef != NULL) {
+            (*env)->DeleteGlobalRef(env, newRef);
+        }
+        throwWolfCryptException(env, "Failed to lock FIPS callback mutex");
+        return;
+    }
+    if (g_errCb != NULL) {
+        (*env)->DeleteGlobalRef(env, g_errCb);
+    }
+    g_errCb = newRef;
+    wc_UnLockMutex(&g_fipsCbMutex);
+
+    if (newRef != NULL) {
+        wolfCrypt_SetCb_fips(NativeErrorCallback);
     }
 #endif
 }
@@ -435,6 +511,82 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_getFipsVersion
  * ### FIPS Approved Security Methods ##########################################
  */
 
+#if defined(HAVE_FIPS)
+/* Return 1 if the buffer backs at least need bytes, need must be nonnegative
+ * and fit in a word32 */
+static int fipsCheckDirectSz(JNIEnv* env, jobject buf, jlong need)
+{
+    if (need < 0 || need > (jlong)UINT32_MAX || buf == NULL ||
+        (*env)->GetDirectBufferAddress(env, buf) == NULL) {
+        return 0;
+    }
+    return ((*env)->GetDirectBufferCapacity(env, buf) >= need);
+}
+
+static int fipsCheckArraySz(JNIEnv* env, jbyteArray arr, jlong need)
+{
+    if (need < 0 || need > (jlong)UINT32_MAX || arr == NULL) {
+        return 0;
+    }
+    return ((jlong)getByteArrayLength(env, arr) >= need);
+}
+#endif /* HAVE_FIPS */
+
+#if defined(HAVE_FIPS) && defined(HAVE_AESGCM)
+/* Optional buffer variants, a need of 0 accepts any buffer including NULL */
+static int fipsCheckDirectSzOpt(JNIEnv* env, jobject buf, jlong need)
+{
+    if (need == 0) {
+        return 1;
+    }
+    return fipsCheckDirectSz(env, buf, need);
+}
+
+static int fipsCheckArraySzOpt(JNIEnv* env, jbyteArray arr, jlong need)
+{
+    if (need == 0) {
+        return 1;
+    }
+    return fipsCheckArraySz(env, arr, need);
+}
+#endif /* HAVE_FIPS && HAVE_AESGCM */
+
+#if defined(HAVE_FIPS) && !defined(NO_HMAC)
+/* Digest size of the keyed MAC type, FIPS v1 headers have no
+ * wc_HmacSizeByType so the type is mapped locally there */
+static int fipsHmacDigestSz(Hmac* hmac)
+{
+#if defined(HAVE_FIPS_VERSION) && (HAVE_FIPS_VERSION >= 2)
+    return wc_HmacSizeByType(hmac->macType);
+#else
+    switch (hmac->macType) {
+    #ifndef NO_MD5
+        case WC_MD5:
+            return MD5_DIGEST_SIZE;
+    #endif
+    #ifndef NO_SHA
+        case WC_SHA:
+            return SHA_DIGEST_SIZE;
+    #endif
+    #ifndef NO_SHA256
+        case WC_SHA256:
+            return SHA256_DIGEST_SIZE;
+    #endif
+    #ifdef WOLFSSL_SHA384
+        case WC_SHA384:
+            return SHA384_DIGEST_SIZE;
+    #endif
+    #ifdef WOLFSSL_SHA512
+        case WC_SHA512:
+            return SHA512_DIGEST_SIZE;
+    #endif
+        default:
+            return BAD_FUNC_ARG;
+    }
+#endif
+}
+#endif /* HAVE_FIPS && !NO_HMAC */
+
 /*
  * wolfCrypt FIPS API - Symmetric encrypt/decrypt Service
  */
@@ -462,8 +614,10 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1AesSetKey_1fips__Lcom
     key = getDirectBufferAddress(env, key_buffer);
     iv  = getDirectBufferAddress(env, iv_buffer);
 
-    if (!aes || !key)
+    if (!aes || !fipsCheckDirectSz(env, key_buffer, size) ||
+        (iv_buffer && !fipsCheckDirectSz(env, iv_buffer, AES_IV_SIZE))) {
         return BAD_FUNC_ARG;
+    }
 
 #if FIPS_VERSION_GT(5,0)
     ret = wc_AesSetKey_fips(aes, key, (word32)size, iv, dir);
@@ -473,10 +627,11 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1AesSetKey_1fips__Lcom
 
     LogStr("AesSetKey_fips(aes=%p, key, iv, %s) = %d\n", aes,
         dir ? "dec" : "enc", ret);
-    LogStr("key[%u]: [%p]\n", (word32)size, key);
-    LogHex(key, 0, size);
-    LogStr("iv[%u]: [%p]\n", (word32)AES_BLOCK_SIZE, iv);
-    LogHex(iv, 0, AES_BLOCK_SIZE);
+    if (ret >= 0) {
+        LogStr("key[%u]: [%p]\n", (word32)size, key);
+        LogStr("iv[%u]: [%p]\n", (word32)AES_IV_SIZE, iv);
+        LogHex(iv, 0, AES_IV_SIZE);
+    }
 
 #endif
 
@@ -494,6 +649,8 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1AesSetKey_1fips__Lcom
     Aes* aes  = NULL;
     byte* key = NULL;
     byte* iv  = NULL;
+    word32 keySz = 0;
+    jboolean keyIsCopy = JNI_FALSE;
 
     aes = (Aes*) getNativeStruct(env, aes_object);
     if ((*env)->ExceptionOccurred(env)) {
@@ -501,10 +658,14 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1AesSetKey_1fips__Lcom
         return BAD_FUNC_ARG;
     }
 
-    key = getByteArray(env, key_buffer);
+    key = getByteArrayIsCopy(env, key_buffer, &keyIsCopy);
+    keySz = getByteArrayLength(env, key_buffer);
     iv  = getByteArray(env, iv_buffer);
 
-    if (aes == NULL || key == NULL) {
+    if (aes == NULL || key == NULL ||
+        !fipsCheckArraySz(env, key_buffer, size) ||
+        (iv_buffer != NULL && (iv == NULL ||
+            !fipsCheckArraySz(env, iv_buffer, AES_IV_SIZE)))) {
         ret = BAD_FUNC_ARG;
     }
     else {
@@ -517,12 +678,13 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1AesSetKey_1fips__Lcom
 
     LogStr("AesSetKey_fips(aes=%p, key, iv, %s) = %d\n", aes,
         dir ? "dec" : "enc", ret);
-    LogStr("key[%u]: [%p]\n", (word32)size, key);
-    LogHex(key, 0, size);
-    LogStr("iv[%u]: [%p]\n", (word32)AES_BLOCK_SIZE, iv);
-    LogHex(iv, 0, AES_BLOCK_SIZE);
+    if (ret >= 0) {
+        LogStr("key[%u]: [%p]\n", (word32)size, key);
+        LogStr("iv[%u]: [%p]\n", (word32)AES_IV_SIZE, iv);
+        LogHex(iv, 0, AES_IV_SIZE);
+    }
 
-    releaseByteArray(env, key_buffer, key, 1);
+    releaseByteArrayZeroize(env, key_buffer, key, keySz, keyIsCopy, 1);
     releaseByteArray(env,  iv_buffer,  iv, 1);
 
 #endif
@@ -549,7 +711,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1AesGcmSetExtIV_1fips_
 
     iv = getDirectBufferAddress(env, iv_buffer);
 
-    if (aes == NULL || iv == NULL || size < 0) {
+    if (aes == NULL || !fipsCheckDirectSz(env, iv_buffer, size)) {
         return BAD_FUNC_ARG;
     }
 
@@ -560,8 +722,10 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1AesGcmSetExtIV_1fips_
     #endif
 
     LogStr("AesGcmSetExtIV_fips(aes=%p, iv) = %d\n", aes, ret);
-    LogStr("iv[%u]: [%p]\n", (word32)size, iv);
-    LogHex(iv, 0, size);
+    if (ret >= 0) {
+        LogStr("iv[%u]: [%p]\n", (word32)size, iv);
+        LogHex(iv, 0, size);
+    }
 
 #endif
 
@@ -587,7 +751,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1AesGcmSetExtIV_1fips_
 
     iv = getByteArray(env, iv_buffer);
 
-    if (aes == NULL || iv == NULL || size < 0) {
+    if (aes == NULL || iv == NULL || !fipsCheckArraySz(env, iv_buffer, size)) {
         releaseByteArray(env, iv_buffer, iv, JNI_ABORT);
         return BAD_FUNC_ARG;
     }
@@ -599,8 +763,10 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1AesGcmSetExtIV_1fips_
     #endif
 
     LogStr("AesGcmSetExtIV_fips(aes=%p, iv) = %d\n", aes, ret);
-    LogStr("iv[%u]: [%p]\n", (word32)size, iv);
-    LogHex(iv, 0, size);
+    if (ret >= 0) {
+        LogStr("iv[%u]: [%p]\n", (word32)size, iv);
+        LogHex(iv, 0, size);
+    }
 
     releaseByteArray(env, iv_buffer, iv, 1);
 
@@ -627,8 +793,9 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1AesSetIV_1fips__Lcom_
 
     iv = getDirectBufferAddress(env, iv_buffer);
 
-    if (!aes || !iv)
+    if (!aes || !fipsCheckDirectSz(env, iv_buffer, AES_IV_SIZE)) {
         return BAD_FUNC_ARG;
+    }
 
     #if FIPS_VERSION_GT(5,0)
         ret = wc_AesSetIV_fips(aes, iv);
@@ -637,8 +804,10 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1AesSetIV_1fips__Lcom_
     #endif
 
     LogStr("AesSetIV_fips(aes=%p, iv) = %d\n", aes, ret);
-    LogStr("iv[%u]: [%p]\n", (word32)AES_BLOCK_SIZE, iv);
-    LogHex(iv, 0, AES_BLOCK_SIZE);
+    if (ret >= 0) {
+        LogStr("iv[%u]: [%p]\n", (word32)AES_IV_SIZE, iv);
+        LogHex(iv, 0, AES_IV_SIZE);
+    }
 
 #endif
 
@@ -663,7 +832,8 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1AesSetIV_1fips__Lcom_
 
     iv = getByteArray(env, iv_buffer);
 
-    if (aes == NULL || iv == NULL) {
+    if (aes == NULL || iv == NULL ||
+        !fipsCheckArraySz(env, iv_buffer, AES_IV_SIZE)) {
         ret = BAD_FUNC_ARG;
     }
     else {
@@ -675,8 +845,10 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1AesSetIV_1fips__Lcom_
     }
 
     LogStr("AesSetIV_fips(aes=%p, iv) = %d\n", aes, ret);
-    LogStr("iv[%u]: [%p]\n", (word32)AES_BLOCK_SIZE, iv);
-    LogHex(iv, 0, AES_BLOCK_SIZE);
+    if (ret >= 0) {
+        LogStr("iv[%u]: [%p]\n", (word32)AES_IV_SIZE, iv);
+        LogHex(iv, 0, AES_IV_SIZE);
+    }
 
     releaseByteArray(env, iv_buffer, iv, 1);
 
@@ -706,8 +878,10 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1AesCbcEncrypt_1fips__
     out = getDirectBufferAddress(env, out_buffer);
     in  = getDirectBufferAddress(env, in_buffer);
 
-    if (!aes || !out || !in)
+    if (!aes || !fipsCheckDirectSz(env, out_buffer, size) ||
+        !fipsCheckDirectSz(env, in_buffer, size)) {
         return BAD_FUNC_ARG;
+    }
 
     #if FIPS_VERSION_GT(5,0)
         ret = wc_AesCbcEncrypt_fips(aes, out, in, (word32) size);
@@ -716,10 +890,11 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1AesCbcEncrypt_1fips__
     #endif
 
     LogStr("AesCbcEncrypt_fips(aes=%p, out, in) = %d\n", aes, ret);
-    LogStr("in[%u]: [%p]\n", (word32)size, in);
-    LogHex(in, 0, size);
-    LogStr("out[%u]: [%p]\n", (word32)size, out);
-    LogHex(out, 0, size);
+    if (ret >= 0) {
+        LogStr("in[%u]: [%p]\n", (word32)size, in);
+        LogStr("out[%u]: [%p]\n", (word32)size, out);
+        LogHex(out, 0, size);
+    }
 
 #endif
 
@@ -747,7 +922,9 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1AesCbcEncrypt_1fips__
     out = getByteArray(env, out_buffer);
     in  = getByteArray(env, in_buffer);
 
-    if (aes == NULL || out == NULL || in == NULL) {
+    if (aes == NULL || out == NULL || in == NULL ||
+        !fipsCheckArraySz(env, out_buffer, size) ||
+        !fipsCheckArraySz(env, in_buffer, size)) {
         ret = BAD_FUNC_ARG;
     }
     else {
@@ -759,10 +936,11 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1AesCbcEncrypt_1fips__
     }
 
     LogStr("AesCbcEncrypt_fips(aes=%p, out, in) = %d\n", aes, ret);
-    LogStr("in[%u]: [%p]\n", (word32)size, in);
-    LogHex(in, 0, size);
-    LogStr("out[%u]: [%p]\n", (word32)size, out);
-    LogHex(out, 0, size);
+    if (ret >= 0) {
+        LogStr("in[%u]: [%p]\n", (word32)size, in);
+        LogStr("out[%u]: [%p]\n", (word32)size, out);
+        LogHex(out, 0, size);
+    }
 
     releaseByteArray(env, out_buffer, out, ret);
     releaseByteArray(env,  in_buffer,  in, 1);
@@ -793,8 +971,10 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1AesCbcDecrypt_1fips__
     out = getDirectBufferAddress(env, out_buffer);
     in  = getDirectBufferAddress(env, in_buffer);
 
-    if (!aes || !out || !in)
+    if (!aes || !fipsCheckDirectSz(env, out_buffer, size) ||
+        !fipsCheckDirectSz(env, in_buffer, size)) {
         return BAD_FUNC_ARG;
+    }
 
     #if FIPS_VERSION_GT(5,0)
         ret = wc_AesCbcDecrypt_fips(aes, out, in, (word32) size);
@@ -803,10 +983,11 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1AesCbcDecrypt_1fips__
     #endif
 
     LogStr("AesCbcDecrypt_fips(aes=%p, out, in) = %d\n", aes, ret);
-    LogStr("in[%u]: [%p]\n", (word32)size, in);
-    LogHex(in, 0, size);
-    LogStr("out[%u]: [%p]\n", (word32)size, out);
-    LogHex(out, 0, size);
+    if (ret >= 0) {
+        LogStr("in[%u]: [%p]\n", (word32)size, in);
+        LogHex(in, 0, size);
+        LogStr("out[%u]: [%p]\n", (word32)size, out);
+    }
 
 #endif
 
@@ -834,7 +1015,9 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1AesCbcDecrypt_1fips__
     out = getByteArray(env, out_buffer);
     in  = getByteArray(env, in_buffer);
 
-    if (aes == NULL || out == NULL || in == NULL) {
+    if (aes == NULL || out == NULL || in == NULL ||
+        !fipsCheckArraySz(env, out_buffer, size) ||
+        !fipsCheckArraySz(env, in_buffer, size)) {
         ret = BAD_FUNC_ARG;
     }
     else {
@@ -846,10 +1029,11 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1AesCbcDecrypt_1fips__
     }
 
     LogStr("AesCbcDecrypt_fips(aes=%p, out, in) = %d\n", aes, ret);
-    LogStr("in[%u]: [%p]\n", (word32)size, in);
-    LogHex(in, 0, size);
-    LogStr("out[%u]: [%p]\n", (word32)size, out);
-    LogHex(out, 0, size);
+    if (ret >= 0) {
+        LogStr("in[%u]: [%p]\n", (word32)size, in);
+        LogHex(in, 0, size);
+        LogStr("out[%u]: [%p]\n", (word32)size, out);
+    }
 
     releaseByteArray(env, out_buffer, out, ret);
     releaseByteArray(env,  in_buffer,  in, 1);
@@ -878,8 +1062,9 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1AesGcmSetKey_1fips__L
 
     key = getDirectBufferAddress(env, key_buffer);
 
-    if (!aes || !key)
+    if (!aes || !fipsCheckDirectSz(env, key_buffer, size)) {
         return BAD_FUNC_ARG;
+    }
 
     #if FIPS_VERSION_GT(5,0)
         ret = wc_AesGcmSetKey_fips(aes, key, (word32)size);
@@ -888,8 +1073,9 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1AesGcmSetKey_1fips__L
     #endif
 
     LogStr("AesGcmSetKey_fips(aes=%p, key) = %d\n", aes, ret);
-    LogStr("key[%u]: [%p]\n", (word32)size, key);
-    LogHex(key, 0, size);
+    if (ret >= 0) {
+        LogStr("key[%u]: [%p]\n", (word32)size, key);
+    }
 
 #endif
 
@@ -906,6 +1092,8 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1AesGcmSetKey_1fips__L
 
     Aes*  aes = NULL;
     byte* key = NULL;
+    word32 keySz = 0;
+    jboolean keyIsCopy = JNI_FALSE;
 
     aes = (Aes*) getNativeStruct(env, aes_object);
     if ((*env)->ExceptionOccurred(env)) {
@@ -913,9 +1101,11 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1AesGcmSetKey_1fips__L
         return BAD_FUNC_ARG;
     }
 
-    key = getByteArray(env, key_buffer);
+    key = getByteArrayIsCopy(env, key_buffer, &keyIsCopy);
+    keySz = getByteArrayLength(env, key_buffer);
 
-    if (aes == NULL || key == NULL) {
+    if (aes == NULL || key == NULL ||
+        !fipsCheckArraySz(env, key_buffer, size)) {
         ret = BAD_FUNC_ARG;
     }
     else {
@@ -927,10 +1117,11 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1AesGcmSetKey_1fips__L
     }
 
     LogStr("AesGcmSetKey_fips(aes=%p, key) = %d\n", aes, ret);
-    LogStr("key[%u]: [%p]\n", (word32)size, key);
-    LogHex(key, 0, size);
+    if (ret >= 0) {
+        LogStr("key[%u]: [%p]\n", (word32)size, key);
+    }
 
-    releaseByteArray(env, key_buffer, key, 1);
+    releaseByteArrayZeroize(env, key_buffer, key, keySz, keyIsCopy, 1);
 
 #endif
 
@@ -954,6 +1145,11 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1AesGcmEncrypt_1fips__
     byte* authTag = NULL;
     byte* authIn  = NULL;
 
+#if FIPS_VERSION_GT(5,0) && \
+    !defined(WC_FIPS_AESGCM_ONE_SHOT_EXT_IV_ALLOWED)
+    byte ivOut[GCM_NONCE_MAX_SZ];
+#endif
+
     aes = (Aes*) getNativeStruct(env, aes_object);
     if ((*env)->ExceptionOccurred(env)) {
         /* prevent additional JNI calls with pending exception */
@@ -966,15 +1162,39 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1AesGcmEncrypt_1fips__
     authTag = getDirectBufferAddress(env, authTag_buffer);
     authIn  = getDirectBufferAddress(env, authIn_buffer);
 
-    if (!aes || !out || !in || (!iv && ivSz) || (!authTag && authTagSz)
-        || (!authIn && authInSz)) {
+    if (!aes || !fipsCheckDirectSz(env, out_buffer, size) ||
+        !fipsCheckDirectSz(env, in_buffer, size) ||
+        !fipsCheckDirectSzOpt(env, iv_buffer, ivSz) ||
+        !fipsCheckDirectSzOpt(env, authTag_buffer, authTagSz) ||
+        !fipsCheckDirectSzOpt(env, authIn_buffer, authInSz)) {
         return BAD_FUNC_ARG;
     }
 
     #if FIPS_VERSION_GT(5,0)
+        #ifdef WC_FIPS_AESGCM_ONE_SHOT_EXT_IV_ALLOWED
         ret = wc_AesGcmEncrypt_fips(aes, out, in, (word32)size, iv,
             (word32) ivSz, authTag, (word32)authTagSz, authIn,
             (word32)authInSz);
+        #else
+        /* wolfSSL 5.9.2+ FIPS builds (FIPS Ready and module WCv6.0.0+)
+         * no longer export one-shot wc_AesGcmEncrypt_fips() with an external
+         * IV, unless built with WC_FIPS_AESGCM_ONE_SHOT_EXT_IV_ALLOWED. */
+        if (ivSz < 0 || ivSz > GCM_NONCE_MAX_SZ) {
+            /* IV larger than ivOut, and not supported by FIPS */
+            ret = BAD_FUNC_ARG;
+        }
+        else {
+            ret = wc_AesGcmSetExtIV_fips(aes, iv, (word32)ivSz);
+            if (ret == 0) {
+                /* Unsuffixed name, FIPS v7 has no
+                 * wc_AesGcmEncrypt_ex_fips(), newer FIPS maps this to
+                 * the _fips variant in fips.h */
+                ret = wc_AesGcmEncrypt_ex(aes, out, in, (word32)size,
+                    ivOut, (word32)ivSz, authTag, (word32)authTagSz,
+                    authIn, (word32)authInSz);
+            }
+        }
+        #endif
     #else
         ret = AesGcmEncrypt_fips(aes, out, in, (word32)size, iv, (word32)ivSz,
             authTag, (word32)authTagSz, authIn, (word32)authInSz);
@@ -983,16 +1203,17 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1AesGcmEncrypt_1fips__
     LogStr(
         "AesGcmEncrypt_fips(aes=%p, out, in, iv, authTag, authIn) = %d\n",
         aes, ret);
-    LogStr("in[%u]: [%p]\n", (word32)size, in);
-    LogHex(in, 0, size);
-    LogStr("out[%u]: [%p]\n", (word32)size, out);
-    LogHex(out, 0, size);
-    LogStr("iv[%u]: [%p]\n", (word32)ivSz, iv);
-    LogHex(iv, 0, ivSz);
-    LogStr("authTag[%u]: [%p]\n", (word32)authTagSz, authTag);
-    LogHex(authTag, 0, authTagSz);
-    LogStr("authIn[%u]: [%p]\n", (word32)authInSz, authIn);
-    LogHex(authIn, 0, authInSz);
+    if (ret >= 0) {
+        LogStr("in[%u]: [%p]\n", (word32)size, in);
+        LogStr("out[%u]: [%p]\n", (word32)size, out);
+        LogHex(out, 0, size);
+        LogStr("iv[%u]: [%p]\n", (word32)ivSz, iv);
+        LogHex(iv, 0, ivSz);
+        LogStr("authTag[%u]: [%p]\n", (word32)authTagSz, authTag);
+        LogHex(authTag, 0, authTagSz);
+        LogStr("authIn[%u]: [%p]\n", (word32)authInSz, authIn);
+        LogHex(authIn, 0, authInSz);
+    }
 
 #endif
 
@@ -1016,6 +1237,11 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1AesGcmEncrypt_1fips__
     byte* authTag = NULL;
     byte* authIn  = NULL;
 
+#if FIPS_VERSION_GT(5,0) && \
+    !defined(WC_FIPS_AESGCM_ONE_SHOT_EXT_IV_ALLOWED)
+    byte ivOut[GCM_NONCE_MAX_SZ];
+#endif
+
     aes = (Aes*) getNativeStruct(env, aes_object);
     if ((*env)->ExceptionOccurred(env)) {
         /* prevent additional JNI calls with pending exception */
@@ -1028,15 +1254,39 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1AesGcmEncrypt_1fips__
     authTag = getByteArray(env, authTag_buffer);
     authIn  = getByteArray(env, authIn_buffer);
 
-    if (!aes || !out || !in || (!iv && ivSz) || (!authTag && authTagSz)
-        || (!authIn && authInSz)) {
+    if (!aes || !out || !in || (!iv && ivSz) || (!authTag && authTagSz) ||
+        (!authIn && authInSz) || !fipsCheckArraySz(env, out_buffer, size) ||
+        !fipsCheckArraySz(env, in_buffer, size) ||
+        !fipsCheckArraySzOpt(env, iv_buffer, ivSz) ||
+        !fipsCheckArraySzOpt(env, authTag_buffer, authTagSz) ||
+        !fipsCheckArraySzOpt(env, authIn_buffer, authInSz)) {
         ret = BAD_FUNC_ARG;
-
     }
     else {
     #if FIPS_VERSION_GT(5,0)
+        #ifdef WC_FIPS_AESGCM_ONE_SHOT_EXT_IV_ALLOWED
         ret = wc_AesGcmEncrypt_fips(aes, out, in, (word32)size, iv,
             (word32)ivSz, authTag, (word32)authTagSz, authIn, (word32)authInSz);
+        #else
+        /* wolfSSL 5.9.2+ FIPS builds (FIPS Ready and module WCv6.0.0+)
+         * no longer export one-shot wc_AesGcmEncrypt_fips() with an external
+         * IV, unless built with WC_FIPS_AESGCM_ONE_SHOT_EXT_IV_ALLOWED. */
+        if (ivSz < 0 || ivSz > GCM_NONCE_MAX_SZ) {
+            /* IV larger than ivOut, and not supported by FIPS */
+            ret = BAD_FUNC_ARG;
+        }
+        else {
+            ret = wc_AesGcmSetExtIV_fips(aes, iv, (word32)ivSz);
+            if (ret == 0) {
+                /* Unsuffixed name, FIPS v7 has no
+                 * wc_AesGcmEncrypt_ex_fips(), newer FIPS maps this to
+                 * the _fips variant in fips.h */
+                ret = wc_AesGcmEncrypt_ex(aes, out, in, (word32)size,
+                    ivOut, (word32)ivSz, authTag, (word32)authTagSz,
+                    authIn, (word32)authInSz);
+            }
+        }
+        #endif
     #else
         ret = AesGcmEncrypt_fips(aes, out, in, (word32)size, iv, (word32)ivSz,
             authTag, (word32)authTagSz, authIn, (word32)authInSz);
@@ -1046,16 +1296,17 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1AesGcmEncrypt_1fips__
     LogStr(
         "AesGcmEncrypt_fips(aes=%p, out, in, iv, authTag, authIn) = %d\n",
         aes, ret);
-    LogStr("in[%u]: [%p]\n", (word32)size, in);
-    LogHex(in, 0, size);
-    LogStr("out[%u]: [%p]\n", (word32)size, out);
-    LogHex(out, 0, size);
-    LogStr("iv[%u]: [%p]\n", (word32)ivSz, iv);
-    LogHex(iv, 0, ivSz);
-    LogStr("authTag[%u]: [%p]\n", (word32)authTagSz, authTag);
-    LogHex(authTag, 0, authTagSz);
-    LogStr("authIn[%u]: [%p]\n", (word32)authInSz, authIn);
-    LogHex(authIn, 0, authInSz);
+    if (ret >= 0) {
+        LogStr("in[%u]: [%p]\n", (word32)size, in);
+        LogStr("out[%u]: [%p]\n", (word32)size, out);
+        LogHex(out, 0, size);
+        LogStr("iv[%u]: [%p]\n", (word32)ivSz, iv);
+        LogHex(iv, 0, ivSz);
+        LogStr("authTag[%u]: [%p]\n", (word32)authTagSz, authTag);
+        LogHex(authTag, 0, authTagSz);
+        LogStr("authIn[%u]: [%p]\n", (word32)authInSz, authIn);
+        LogHex(authIn, 0, authInSz);
+    }
 
     releaseByteArray(env, out_buffer, out, ret);
     releaseByteArray(env, in_buffer, in, 1);
@@ -1097,9 +1348,13 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1AesGcmDecrypt_1fips__
     authTag = getDirectBufferAddress(env, authTag_buffer);
     authIn  = getDirectBufferAddress(env, authIn_buffer);
 
-    if (!aes || !out || !in || (!iv && ivSz) || (!authTag && authTagSz)
-        || (!authIn && authInSz))
+    if (!aes || !fipsCheckDirectSz(env, out_buffer, size) ||
+        !fipsCheckDirectSz(env, in_buffer, size) ||
+        !fipsCheckDirectSzOpt(env, iv_buffer, ivSz) ||
+        !fipsCheckDirectSzOpt(env, authTag_buffer, authTagSz) ||
+        !fipsCheckDirectSzOpt(env, authIn_buffer, authInSz)) {
         return BAD_FUNC_ARG;
+    }
 
     #if FIPS_VERSION_GT(5,0)
         ret = wc_AesGcmDecrypt_fips(aes, out, in, (word32)size, iv,
@@ -1112,16 +1367,17 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1AesGcmDecrypt_1fips__
     LogStr(
         "AesGcmDecrypt_fips(aes=%p, out, in, iv, authTag, authIn) = %d\n",
         aes, ret);
-    LogStr("in[%u]: [%p]\n", (word32)AES_BLOCK_SIZE, in);
-    LogHex(in, 0, AES_BLOCK_SIZE);
-    LogStr("out[%u]: [%p]\n", (word32)AES_BLOCK_SIZE, out);
-    LogHex(out, 0, AES_BLOCK_SIZE);
-    LogStr("iv[%u]: [%p]\n", (word32)ivSz, iv);
-    LogHex(iv, 0, ivSz);
-    LogStr("authTag[%u]: [%p]\n", (word32)authTagSz, authTag);
-    LogHex(authTag, 0, authTagSz);
-    LogStr("authIn[%u]: [%p]\n", (word32)authInSz, authIn);
-    LogHex(authIn, 0, authInSz);
+    if (ret >= 0) {
+        LogStr("in[%u]: [%p]\n", (word32)size, in);
+        LogHex(in, 0, size);
+        LogStr("out[%u]: [%p]\n", (word32)size, out);
+        LogStr("iv[%u]: [%p]\n", (word32)ivSz, iv);
+        LogHex(iv, 0, ivSz);
+        LogStr("authTag[%u]: [%p]\n", (word32)authTagSz, authTag);
+        LogHex(authTag, 0, authTagSz);
+        LogStr("authIn[%u]: [%p]\n", (word32)authInSz, authIn);
+        LogHex(authIn, 0, authInSz);
+    }
 
 #endif
 
@@ -1157,8 +1413,12 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1AesGcmDecrypt_1fips__
     authTag = getByteArray(env, authTag_buffer);
     authIn  = getByteArray(env, authIn_buffer);
 
-    if (!aes || !out || !in || (!iv && ivSz) || (!authTag && authTagSz)
-        || (!authIn && authInSz)) {
+    if (!aes || !out || !in || (!iv && ivSz) || (!authTag && authTagSz) ||
+        (!authIn && authInSz) || !fipsCheckArraySz(env, out_buffer, size) ||
+        !fipsCheckArraySz(env, in_buffer, size) ||
+        !fipsCheckArraySzOpt(env, iv_buffer, ivSz) ||
+        !fipsCheckArraySzOpt(env, authTag_buffer, authTagSz) ||
+        !fipsCheckArraySzOpt(env, authIn_buffer, authInSz)) {
         ret = BAD_FUNC_ARG;
     }
     else {
@@ -1174,16 +1434,17 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1AesGcmDecrypt_1fips__
     LogStr(
         "AesGcmDecrypt_fips(aes=%p, out, in, iv, authTag, authIn) = %d\n",
         aes, ret);
-    LogStr("in[%u]: [%p]\n", (word32)AES_BLOCK_SIZE, in);
-    LogHex(in, 0, AES_BLOCK_SIZE);
-    LogStr("out[%u]: [%p]\n", (word32)AES_BLOCK_SIZE, out);
-    LogHex(out, 0, AES_BLOCK_SIZE);
-    LogStr("iv[%u]: [%p]\n", (word32)ivSz, iv);
-    LogHex(iv, 0, ivSz);
-    LogStr("authTag[%u]: [%p]\n", (word32)authTagSz, authTag);
-    LogHex(authTag, 0, authTagSz);
-    LogStr("authIn[%u]: [%p]\n", (word32)authInSz, authIn);
-    LogHex(authIn, 0, authInSz);
+    if (ret >= 0) {
+        LogStr("in[%u]: [%p]\n", (word32)size, in);
+        LogHex(in, 0, size);
+        LogStr("out[%u]: [%p]\n", (word32)size, out);
+        LogStr("iv[%u]: [%p]\n", (word32)ivSz, iv);
+        LogHex(iv, 0, ivSz);
+        LogStr("authTag[%u]: [%p]\n", (word32)authTagSz, authTag);
+        LogHex(authTag, 0, authTagSz);
+        LogStr("authIn[%u]: [%p]\n", (word32)authInSz, authIn);
+        LogHex(authIn, 0, authInSz);
+    }
 
     releaseByteArray(env, out_buffer, out, ret);
     releaseByteArray(env, in_buffer, in, 1);
@@ -1221,17 +1482,20 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Des3_1SetKey_1fips__L
     key = getDirectBufferAddress(env, key_buffer);
     iv  = getDirectBufferAddress(env, iv_buffer);
 
-    if (!des || !key)
+    if (!des || !fipsCheckDirectSz(env, key_buffer, DES3_KEY_SIZE) ||
+        (iv_buffer && !fipsCheckDirectSz(env, iv_buffer, DES_BLOCK_SIZE))) {
         return BAD_FUNC_ARG;
+    }
 
     ret = Des3_SetKey_fips(des, key, iv, dir);
 
     LogStr("Des3_SetKey_fips(des=%p, key, iv, %s) = %d\n", des,
         dir ? "dec" : "enc", ret);
-    LogStr("key[%u]: [%p]\n", (word32)DES3_KEYLEN, key);
-    LogHex(key, 0, DES3_KEYLEN);
-    LogStr("iv[%u]: [%p]\n", (word32)DES3_IVLEN, iv);
-    LogHex(iv, 0, DES3_IVLEN);
+    if (ret >= 0) {
+        LogStr("key[%u]: [%p]\n", (word32)DES3_KEY_SIZE, key);
+        LogStr("iv[%u]: [%p]\n", (word32)DES_BLOCK_SIZE, iv);
+        LogHex(iv, 0, DES_BLOCK_SIZE);
+    }
 
 #endif
 
@@ -1251,6 +1515,8 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Des3_1SetKey_1fips__L
     Des3* des = NULL;
     byte* key = NULL;
     byte* iv  = NULL;
+    word32 keySz = 0;
+    jboolean keyIsCopy = JNI_FALSE;
 
     des = (Des3*) getNativeStruct(env, des_object);
     if ((*env)->ExceptionOccurred(env)) {
@@ -1258,20 +1524,28 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Des3_1SetKey_1fips__L
         return BAD_FUNC_ARG;
     }
 
-    key = getByteArray(env, key_buffer);
+    key = getByteArrayIsCopy(env, key_buffer, &keyIsCopy);
+    keySz = getByteArrayLength(env, key_buffer);
     iv  = getByteArray(env, iv_buffer);
 
-    ret = (!des || !key) ? BAD_FUNC_ARG
-                         : Des3_SetKey_fips(des, key, iv, dir);
+    if (!des || !key || !fipsCheckArraySz(env, key_buffer, DES3_KEY_SIZE) ||
+        (iv_buffer && (!iv ||
+            !fipsCheckArraySz(env, iv_buffer, DES_BLOCK_SIZE)))) {
+        ret = BAD_FUNC_ARG;
+    }
+    else {
+        ret = Des3_SetKey_fips(des, key, iv, dir);
+    }
 
     LogStr("Des3_SetKey_fips(des=%p, key, iv, %s) = %d\n", des,
         dir ? "dec" : "enc", ret);
-    LogStr("key[%u]: [%p]\n", (word32)DES3_KEYLEN, key);
-    LogHex(key, 0, DES3_KEYLEN);
-    LogStr("iv[%u]: [%p]\n", (word32)DES3_IVLEN, iv);
-    LogHex(iv, 0, DES3_IVLEN);
+    if (ret >= 0) {
+        LogStr("key[%u]: [%p]\n", (word32)DES3_KEY_SIZE, key);
+        LogStr("iv[%u]: [%p]\n", (word32)DES_BLOCK_SIZE, iv);
+        LogHex(iv, 0, DES_BLOCK_SIZE);
+    }
 
-    releaseByteArray(env, key_buffer, key, 1);
+    releaseByteArrayZeroize(env, key_buffer, key, keySz, keyIsCopy, 1);
     releaseByteArray(env, iv_buffer, iv, 1);
 
 #endif
@@ -1299,13 +1573,17 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Des3_1SetIV_1fips__Lc
 
     iv = getDirectBufferAddress(env, iv_buffer);
 
-    if (!des || !iv)
+    if (!des || !fipsCheckDirectSz(env, iv_buffer, DES_BLOCK_SIZE)) {
         return BAD_FUNC_ARG;
+    }
+
     ret = Des3_SetIV_fips(des, iv);
 
     LogStr("Des3_SetIV_fips(des=%p, iv) = %d\n", des, ret);
-    LogStr("iv[%u]: [%p]\n", (word32)DES_BLOCK_SIZE, iv);
-    LogHex(iv, 0, DES_BLOCK_SIZE);
+    if (ret >= 0) {
+        LogStr("iv[%u]: [%p]\n", (word32)DES_BLOCK_SIZE, iv);
+        LogHex(iv, 0, DES_BLOCK_SIZE);
+    }
 
 #endif
 
@@ -1332,12 +1610,18 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Des3_1SetIV_1fips__Lc
 
     iv = getByteArray(env, iv_buffer);
 
-    ret = (!des || !iv) ? BAD_FUNC_ARG
-                        : Des3_SetIV_fips(des, iv);
+    if (!des || !iv || !fipsCheckArraySz(env, iv_buffer, DES_BLOCK_SIZE)) {
+        ret = BAD_FUNC_ARG;
+    }
+    else {
+        ret = Des3_SetIV_fips(des, iv);
+    }
 
     LogStr("Des3_SetIV_fips(des=%p, iv) = %d\n", des, ret);
-    LogStr("iv[%u]: [%p]\n", (word32)DES_BLOCK_SIZE, iv);
-    LogHex(iv, 0, DES_BLOCK_SIZE);
+    if (ret >= 0) {
+        LogStr("iv[%u]: [%p]\n", (word32)DES_BLOCK_SIZE, iv);
+        LogHex(iv, 0, DES_BLOCK_SIZE);
+    }
 
     releaseByteArray(env, iv_buffer, iv, 1);
 
@@ -1369,16 +1653,19 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Des3_1CbcEncrypt_1fip
     out = getDirectBufferAddress(env, out_buffer);
     in  = getDirectBufferAddress(env, in_buffer);
 
-    if (!des || !out || !in)
+    if (!des || !fipsCheckDirectSz(env, out_buffer, size) ||
+        !fipsCheckDirectSz(env, in_buffer, size)) {
         return BAD_FUNC_ARG;
+    }
 
     ret = Des3_CbcEncrypt_fips(des, out, in, (word32) size);
 
     LogStr("Des3_CbcEncrypt_fips(des=%p, out, in) = %d\n", des, ret);
-    LogStr("in[%u]: [%p]\n", (word32)size, in);
-    LogHex(in, 0, size);
-    LogStr("out[%u]: [%p]\n", (word32)size, out);
-    LogHex(out, 0, size);
+    if (ret >= 0) {
+        LogStr("in[%u]: [%p]\n", (word32)size, in);
+        LogStr("out[%u]: [%p]\n", (word32)size, out);
+        LogHex(out, 0, size);
+    }
 
 #endif
 
@@ -1408,15 +1695,20 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Des3_1CbcEncrypt_1fip
     out = getByteArray(env, out_buffer);
     in  = getByteArray(env, in_buffer);
 
-    ret = (!des || !out || !in) ? BAD_FUNC_ARG
-                                : Des3_CbcEncrypt_fips(des, out, in,
-                                                       (word32) size);
+    if (!des || !out || !in || !fipsCheckArraySz(env, out_buffer, size) ||
+        !fipsCheckArraySz(env, in_buffer, size)) {
+        ret = BAD_FUNC_ARG;
+    }
+    else {
+        ret = Des3_CbcEncrypt_fips(des, out, in, (word32) size);
+    }
 
     LogStr("Des3_CbcEncrypt_fips(des=%p, out, in) = %d\n", des, ret);
-    LogStr("in[%u]: [%p]\n", (word32)size, in);
-    LogHex(in, 0, size);
-    LogStr("out[%u]: [%p]\n", (word32)size, out);
-    LogHex(out, 0, size);
+    if (ret >= 0) {
+        LogStr("in[%u]: [%p]\n", (word32)size, in);
+        LogStr("out[%u]: [%p]\n", (word32)size, out);
+        LogHex(out, 0, size);
+    }
 
     releaseByteArray(env, out_buffer, out, ret);
     releaseByteArray(env, in_buffer, in, 1);
@@ -1449,16 +1741,19 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Des3_1CbcDecrypt_1fip
     out = getDirectBufferAddress(env, out_buffer);
     in  = getDirectBufferAddress(env, in_buffer);
 
-    if (!des || !out || !in)
+    if (!des || !fipsCheckDirectSz(env, out_buffer, size) ||
+        !fipsCheckDirectSz(env, in_buffer, size)) {
         return BAD_FUNC_ARG;
+    }
 
     ret = Des3_CbcDecrypt_fips(des, out, in, (word32) size);
 
     LogStr("Des3_CbcDecrypt_fips(des=%p, out, in) = %d\n", des, ret);
-    LogStr("in[%u]: [%p]\n", (word32)size, in);
-    LogHex(in, 0, size);
-    LogStr("out[%u]: [%p]\n", (word32)size, out);
-    LogHex(out, 0, size);
+    if (ret >= 0) {
+        LogStr("in[%u]: [%p]\n", (word32)size, in);
+        LogHex(in, 0, size);
+        LogStr("out[%u]: [%p]\n", (word32)size, out);
+    }
 
 #endif
 
@@ -1488,14 +1783,20 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Des3_1CbcDecrypt_1fip
     out = getByteArray(env, out_buffer);
     in  = getByteArray(env, in_buffer);
 
-    ret = (!des || !out || !in) ? BAD_FUNC_ARG
-                                : Des3_CbcDecrypt_fips(des, out, in, (word32) size);
+    if (!des || !out || !in || !fipsCheckArraySz(env, out_buffer, size) ||
+        !fipsCheckArraySz(env, in_buffer, size)) {
+        ret = BAD_FUNC_ARG;
+    }
+    else {
+        ret = Des3_CbcDecrypt_fips(des, out, in, (word32) size);
+    }
 
     LogStr("Des3_CbcDecrypt_fips(des=%p, out, in) = %d\n", des, ret);
-    LogStr("in[%u]: [%p]\n", (word32)size, in);
-    LogHex(in, 0, size);
-    LogStr("out[%u]: [%p]\n", (word32)size, out);
-    LogHex(out, 0, size);
+    if (ret >= 0) {
+        LogStr("in[%u]: [%p]\n", (word32)size, in);
+        LogHex(in, 0, size);
+        LogStr("out[%u]: [%p]\n", (word32)size, out);
+    }
 
     releaseByteArray(env, out_buffer, out, ret);
     releaseByteArray(env, in_buffer, in, 1);
@@ -1530,8 +1831,9 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1HmacSetKey_1fips__Lco
 
     key = getDirectBufferAddress(env, key_buffer);
 
-    if (!hmac || !key)
+    if (!hmac || !fipsCheckDirectSz(env, key_buffer, keySz)) {
         return BAD_FUNC_ARG;
+    }
 
     #if FIPS_VERSION_GT(5,0)
         ret = wc_HmacSetKey_fips(hmac, type, key, (word32)keySz);
@@ -1541,8 +1843,9 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1HmacSetKey_1fips__Lco
 
     LogStr("HmacSetKey_fips(hmac=%p, type=%d, key, keySz) = %d\n", hmac, type,
         ret);
-    LogStr("key[%u]: [%p]\n", (word32)keySz, key);
-    LogHex(key, 0, keySz);
+    if (ret >= 0) {
+        LogStr("key[%u]: [%p]\n", (word32)keySz, key);
+    }
 
 #endif
 
@@ -1559,6 +1862,8 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1HmacSetKey_1fips__Lco
 
     Hmac* hmac = NULL;
     byte* key  = NULL;
+    word32 keyLen = 0;
+    jboolean keyIsCopy = JNI_FALSE;
 
     hmac = (Hmac*) getNativeStruct(env, hmac_object);
     if ((*env)->ExceptionOccurred(env)) {
@@ -1566,9 +1871,11 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1HmacSetKey_1fips__Lco
         return BAD_FUNC_ARG;
     }
 
-    key = getByteArray(env, key_buffer);
+    key = getByteArrayIsCopy(env, key_buffer, &keyIsCopy);
+    keyLen = getByteArrayLength(env, key_buffer);
 
-    if (hmac == NULL || key == NULL) {
+    if (hmac == NULL || key == NULL ||
+        !fipsCheckArraySz(env, key_buffer, keySz)) {
         ret = BAD_FUNC_ARG;
     }
     else {
@@ -1581,10 +1888,11 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1HmacSetKey_1fips__Lco
 
     LogStr("HmacSetKey_fips(hmac=%p, type=%d, key, keySz) = %d\n", hmac, type,
         ret);
-    LogStr("key[%u]: [%p]\n", (word32)keySz, key);
-    LogHex(key, 0, keySz);
+    if (ret >= 0) {
+        LogStr("key[%u]: [%p]\n", (word32)keySz, key);
+    }
 
-    releaseByteArray(env, key_buffer, key, 1);
+    releaseByteArrayZeroize(env, key_buffer, key, keyLen, keyIsCopy, 1);
 
 #endif
 
@@ -1610,8 +1918,9 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1HmacUpdate_1fips__Lco
 
     data = getDirectBufferAddress(env, data_buffer);
 
-    if (!hmac || !data)
+    if (!hmac || !fipsCheckDirectSz(env, data_buffer, len)) {
         return BAD_FUNC_ARG;
+    }
 
     #if FIPS_VERSION_GT(5,0)
         ret = wc_HmacUpdate_fips(hmac, data, (word32)len);
@@ -1620,8 +1929,9 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1HmacUpdate_1fips__Lco
     #endif
 
     LogStr("HmacUpdate_fips(hmac=%p, data, len) = %d\n", hmac, ret);
-    LogStr("data[%u]: [%p]\n", (word32)len, data);
-    LogHex(data, 0, len);
+    if (ret >= 0) {
+        LogStr("data[%u]: [%p]\n", (word32)len, data);
+    }
 
 #endif
 
@@ -1647,7 +1957,8 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1HmacUpdate_1fips__Lco
 
     data = getByteArray(env, data_buffer);
 
-    if (hmac == NULL || data == NULL) {
+    if (hmac == NULL || data == NULL ||
+        !fipsCheckArraySz(env, data_buffer, len)) {
         ret = BAD_FUNC_ARG;
     }
     else {
@@ -1659,8 +1970,9 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1HmacUpdate_1fips__Lco
     }
 
     LogStr("HmacUpdate_fips(hmac=%p, data, len) = %d\n", hmac, ret);
-    LogStr("data[%u]: [%p]\n", (word32)len, data);
-    LogHex(data, 0, len);
+    if (ret >= 0) {
+        LogStr("data[%u]: [%p]\n", (word32)len, data);
+    }
 
     releaseByteArray(env, data_buffer, data, 1);
 
@@ -1687,8 +1999,14 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1HmacFinal_1fips__Lcom
 
     hash = getDirectBufferAddress(env, hash_buffer);
 
-    if (!hmac || !hash)
+    if (!hmac || !hash) {
         return BAD_FUNC_ARG;
+    }
+
+    /* hash must hold the digest of the keyed MAC type */
+    if (!fipsCheckDirectSz(env, hash_buffer, fipsHmacDigestSz(hmac))) {
+        return BAD_FUNC_ARG;
+    }
 
     #if FIPS_VERSION_GT(5,0)
         ret = wc_HmacFinal_fips(hmac, hash);
@@ -1721,7 +2039,9 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1HmacFinal_1fips__Lcom
 
     hash = getByteArray(env, hash_buffer);
 
-    if (hmac == NULL || hash == NULL) {
+    /* hash must hold the digest of the keyed MAC type */
+    if (hmac == NULL || hash == NULL ||
+        !fipsCheckArraySz(env, hash_buffer, fipsHmacDigestSz(hmac))) {
         ret = BAD_FUNC_ARG;
     }
     else {
@@ -1818,8 +2138,9 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1RNG_1GenerateBlock_1f
 
     buf = getDirectBufferAddress(env, buf_buffer);
 
-    if (!rng || !buf)
+    if (!rng || !fipsCheckDirectSz(env, buf_buffer, bufSz)) {
         return BAD_FUNC_ARG;
+    }
 
     #if FIPS_VERSION_GT(5,0)
         ret = wc_RNG_GenerateBlock_fips(rng, buf, (word32)bufSz);
@@ -1828,8 +2149,9 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1RNG_1GenerateBlock_1f
     #endif
 
     LogStr("RNG_GenerateBlock_fips(rng=%p, buf, bufSz) = %d\n", rng, ret);
-    LogStr("output[%u]: [%p]\n", (word32)bufSz, buf);
-    LogHex(buf, 0, bufSz);
+    if (ret >= 0) {
+        LogStr("output[%u]: [%p]\n", (word32)bufSz, buf);
+    }
 
 #endif
 
@@ -1846,6 +2168,8 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1RNG_1GenerateBlock_1f
 
     RNG*  rng = NULL;
     byte* buf = NULL;
+    word32 bufLen = 0;
+    jboolean bufIsCopy = JNI_FALSE;
 
     rng = (RNG*) getNativeStruct(env, rng_object);
     if ((*env)->ExceptionOccurred(env)) {
@@ -1853,9 +2177,11 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1RNG_1GenerateBlock_1f
         return BAD_FUNC_ARG;
     }
 
-    buf = getByteArray(env, buf_buffer);
+    buf = getByteArrayIsCopy(env, buf_buffer, &bufIsCopy);
+    bufLen = getByteArrayLength(env, buf_buffer);
 
-    if (rng == NULL || buf == NULL) {
+    if (rng == NULL || buf == NULL ||
+        !fipsCheckArraySz(env, buf_buffer, bufSz)) {
         ret = BAD_FUNC_ARG;
     }
     else {
@@ -1867,10 +2193,11 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1RNG_1GenerateBlock_1f
     }
 
     LogStr("RNG_GenerateBlock_fips(rng=%p, buf, bufSz) = %d\n", rng, ret);
-    LogStr("output[%u]: [%p]\n", (word32)bufSz, buf);
-    LogHex(buf, 0, bufSz);
+    if (ret >= 0) {
+        LogStr("output[%u]: [%p]\n", (word32)bufSz, buf);
+    }
 
-    releaseByteArray(env, buf_buffer, buf, ret);
+    releaseByteArrayZeroize(env, buf_buffer, buf, bufLen, bufIsCopy, ret);
 
 #endif
 
@@ -1890,8 +2217,11 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1RNG_1HealthTest_1fips
     const byte* entropyB = getDirectBufferAddress(env, entropyB_object);
     byte* output = getDirectBufferAddress(env, output_object);
 
-    if (!entropyA || (reseed && !entropyB) || !output)
+    if (!fipsCheckDirectSz(env, entropyA_object, entropyASz) ||
+        (reseed && !fipsCheckDirectSz(env, entropyB_object, entropyBSz)) ||
+        !fipsCheckDirectSz(env, output_object, outputSz)) {
         return BAD_FUNC_ARG;
+    }
 
     #if FIPS_VERSION_GT(5,0)
         ret = wc_RNG_HealthTest_fips(reseed, entropyA, (word32)entropyASz,
@@ -1903,12 +2233,11 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1RNG_1HealthTest_1fips
 
     LogStr("RNG_HealthTest_fips(reseed=%d, entropyA, entropyASz, "
         "entropyB, entropyBSz, output, outputSz) = %d\n", reseed, ret);
-    LogStr("entropyA[%u]: [%p]\n", (word32)entropyASz, entropyA);
-    LogHex((byte*) entropyA, 0, entropyASz);
-    LogStr("entropyB[%u]: [%p]\n", (word32)entropyBSz, entropyB);
-    LogHex((byte*) entropyB, 0, entropyBSz);
-    LogStr("output[%u]: [%p]\n", (word32)outputSz, output);
-    LogHex(output, 0, outputSz);
+    if (ret >= 0) {
+        LogStr("entropyA[%u]: [%p]\n", (word32)entropyASz, entropyA);
+        LogStr("entropyB[%u]: [%p]\n", (word32)entropyBSz, entropyB);
+        LogStr("output[%u]: [%p]\n", (word32)outputSz, output);
+    }
 
 #endif
 
@@ -1924,11 +2253,22 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1RNG_1HealthTest_1fips
 
 #if defined(HAVE_FIPS)
 
-    const byte* entropyA = getByteArray(env, entropyA_object);
-    const byte* entropyB = getByteArray(env, entropyB_object);
-    byte* output = getByteArray(env, output_object);
+    jboolean entropyAIsCopy = JNI_FALSE;
+    jboolean entropyBIsCopy = JNI_FALSE;
+    jboolean outputIsCopy = JNI_FALSE;
+    const byte* entropyA = getByteArrayIsCopy(env, entropyA_object,
+        &entropyAIsCopy);
+    const byte* entropyB = getByteArrayIsCopy(env, entropyB_object,
+        &entropyBIsCopy);
+    byte* output = getByteArrayIsCopy(env, output_object, &outputIsCopy);
+    word32 entropyALen = getByteArrayLength(env, entropyA_object);
+    word32 entropyBLen = getByteArrayLength(env, entropyB_object);
+    word32 outputLen = getByteArrayLength(env, output_object);
 
-    if (!entropyA || (reseed && !entropyB) || !output) {
+    if (!entropyA || (reseed && !entropyB) || !output ||
+        !fipsCheckArraySz(env, entropyA_object, entropyASz) ||
+        (reseed && !fipsCheckArraySz(env, entropyB_object, entropyBSz)) ||
+        !fipsCheckArraySz(env, output_object, outputSz)) {
         ret = BAD_FUNC_ARG;
     }
     else {
@@ -1943,16 +2283,18 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1RNG_1HealthTest_1fips
 
     LogStr("RNG_HealthTest_fips(reseed=%d, entropyA, entropyASz, "
         "entropyB, entropyBSz, output, outputSz) = %d\n", reseed, ret);
-    LogStr("entropyA[%u]: [%p]\n", (word32)entropyASz, entropyA);
-    LogHex((byte*) entropyA, 0, entropyASz);
-    LogStr("entropyB[%u]: [%p]\n", (word32)entropyBSz, entropyB);
-    LogHex((byte*) entropyB, 0, entropyBSz);
-    LogStr("output[%u]: [%p]\n", (word32)outputSz, output);
-    LogHex(output, 0, outputSz);
+    if (ret >= 0) {
+        LogStr("entropyA[%u]: [%p]\n", (word32)entropyASz, entropyA);
+        LogStr("entropyB[%u]: [%p]\n", (word32)entropyBSz, entropyB);
+        LogStr("output[%u]: [%p]\n", (word32)outputSz, output);
+    }
 
-    releaseByteArray(env, entropyA_object, (byte*)entropyA, 1);
-    releaseByteArray(env, entropyB_object, (byte*)entropyB, 1);
-    releaseByteArray(env, output_object, output, ret);
+    releaseByteArrayZeroize(env, entropyA_object, (byte*)entropyA,
+        entropyALen, entropyAIsCopy, 1);
+    releaseByteArrayZeroize(env, entropyB_object, (byte*)entropyB,
+        entropyBLen, entropyBIsCopy, 1);
+    releaseByteArrayZeroize(env, output_object, output, outputLen,
+        outputIsCopy, ret);
 
 #endif
 
@@ -2041,7 +2383,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1RsaSSL_1Sign_1fips__L
         return BAD_FUNC_ARG;
     }
 
-    rng = (RNG*) getNativeStruct(env, rsa_object);
+    rng = (RNG*) getNativeStruct(env, rng_object);
     if ((*env)->ExceptionOccurred(env)) {
         /* prevent additional JNI calls with pending exception */
         return BAD_FUNC_ARG;
@@ -2054,8 +2396,10 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1RsaSSL_1Sign_1fips__L
      * Providing an rng is optional. RNG_GenerateBlock will return BAD_FUNC_ARG
      * on a NULL rng if an RNG is needed by RsaPad.
      */
-    if (!in || !out)
+    if (!fipsCheckDirectSz(env, in_object, inLen) ||
+        !fipsCheckDirectSz(env, out_object, outLen)) {
         return BAD_FUNC_ARG;
+    }
 
     #if FIPS_VERSION_GT(5,0)
         ret = wc_RsaSSL_Sign_fips(in, (word32)inLen, out, (word32)outLen,
@@ -2067,10 +2411,12 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1RsaSSL_1Sign_1fips__L
 
     LogStr("RsaSSL_Sign_fips(in, inLen, out, outLen, key=%p, rng=%p) = %d\n",
         key, rng, ret);
-    LogStr("in[%u]: [%p]\n", (word32)inLen, in);
-    LogHex((byte*) in, 0, inLen);
-    LogStr("out[%u]: [%p]\n", (word32)outLen, out);
-    LogHex((byte*) out, 0, outLen);
+    if (ret >= 0) {
+        LogStr("in[%u]: [%p]\n", (word32)inLen, in);
+        LogHex((byte*) in, 0, inLen);
+        LogStr("out[%u]: [%p]\n", (word32)outLen, out);
+        LogHex((byte*) out, 0, outLen);
+    }
 
 #endif
 
@@ -2089,8 +2435,6 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1RsaSSL_1Sign_1fips___
     byte* out   = NULL;
     RsaKey* key = NULL;
     RNG* rng    = NULL;
-    word32 inSz = 0;
-    word32 outSz = 0;
 
     key = (RsaKey*) getNativeStruct(env, rsa_object);
     if (key == NULL || (*env)->ExceptionOccurred(env)) {
@@ -2098,20 +2442,19 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1RsaSSL_1Sign_1fips___
         return BAD_FUNC_ARG;
     }
 
-    rng = (RNG*) getNativeStruct(env, rsa_object);
+    rng = (RNG*) getNativeStruct(env, rng_object);
     if ((*env)->ExceptionOccurred(env)) {
         /* prevent additional JNI calls with pending exception */
         return BAD_FUNC_ARG;
     }
 
-    in    = getByteArray(env, in_object);
-    inSz  = getByteArrayLength(env, in_object);
-    out   = getByteArray(env, out_object);
-    outSz = getByteArrayLength(env, out_object);
+    in  = getByteArray(env, in_object);
+    out = getByteArray(env, out_object);
 
     /* sanity check on array pointers and sizes */
     if (in == NULL || out == NULL ||
-        (inSz < (word32)inLen) || (outSz < outLen)) {
+        !fipsCheckArraySz(env, in_object, inLen) ||
+        !fipsCheckArraySz(env, out_object, outLen)) {
         ret = BAD_FUNC_ARG;
     }
     else {
@@ -2130,10 +2473,12 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1RsaSSL_1Sign_1fips___
 
     LogStr("RsaSSL_Sign_fips(in, inLen, out, outLen, key=%p, rng=%p) = %d\n",
         key, rng, ret);
-    LogStr("in[%u]: [%p]\n", (word32)inLen, in);
-    LogHex((byte*) in, 0, inLen);
-    LogStr("out[%u]: [%p]\n", (word32)outLen, out);
-    LogHex((byte*) out, 0, outLen);
+    if (ret >= 0) {
+        LogStr("in[%u]: [%p]\n", (word32)inLen, in);
+        LogHex((byte*) in, 0, inLen);
+        LogStr("out[%u]: [%p]\n", (word32)outLen, out);
+        LogHex((byte*) out, 0, outLen);
+    }
 
     releaseByteArray(env, in_object, in, 1);
     if (ret < 0) {
@@ -2170,8 +2515,10 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1RsaSSL_1Verify_1fips_
     in  = getDirectBufferAddress(env, in_object);
     out = getDirectBufferAddress(env, out_object);
 
-    if (!in || !out)
+    if (!fipsCheckDirectSz(env, in_object, inLen) ||
+        !fipsCheckDirectSz(env, out_object, outLen)) {
         return BAD_FUNC_ARG;
+    }
 
     #if FIPS_VERSION_GT(5,0)
         ret = wc_RsaSSL_Verify_fips(in, (word32)inLen, out,
@@ -2183,10 +2530,12 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1RsaSSL_1Verify_1fips_
 
     LogStr("RsaSSL_Verify_fips(in, inLen, out, outLen, key=%p) = %d\n", key,
         ret);
-    LogStr("in[%u]: [%p]\n", (word32)inLen, in);
-    LogHex((byte*) in, 0, inLen);
-    LogStr("out[%u]: [%p]\n", (word32)outLen, out);
-    LogHex((byte*) out, 0, outLen);
+    if (ret >= 0) {
+        LogStr("in[%u]: [%p]\n", (word32)inLen, in);
+        LogHex((byte*) in, 0, inLen);
+        LogStr("out[%u]: [%p]\n", (word32)outLen, out);
+        LogHex((byte*) out, 0, outLen);
+    }
 
 #endif
 
@@ -2204,8 +2553,6 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1RsaSSL_1Verify_1fips_
     byte* in    = NULL;
     byte* out   = NULL;
     RsaKey* key = NULL;
-    word32 inSz = 0;
-    word32 outSz = 0;
 
     key = (RsaKey*) getNativeStruct(env, rsa_object);
     if (key == NULL || (*env)->ExceptionOccurred(env)) {
@@ -2213,14 +2560,13 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1RsaSSL_1Verify_1fips_
         return BAD_FUNC_ARG;
     }
 
-    in    = getByteArray(env, in_object);
-    inSz  = getByteArrayLength(env, in_object);
-    out   = getByteArray(env, out_object);
-    outSz = getByteArrayLength(env, out_object);
+    in  = getByteArray(env, in_object);
+    out = getByteArray(env, out_object);
 
     /* sanity check on array pointers and sizes */
     if (in == NULL || out == NULL ||
-        (inSz < (word32)inLen) || (outSz < outLen)) {
+        !fipsCheckArraySz(env, in_object, inLen) ||
+        !fipsCheckArraySz(env, out_object, outLen)) {
         ret = BAD_FUNC_ARG;
     }
     else {
@@ -2234,10 +2580,12 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1RsaSSL_1Verify_1fips_
 
         LogStr("RsaSSL_Verify_fips(in, inLen, out, outLen, key=%p) = %d\n",
                key, ret);
-        LogStr("in[%u]: [%p]\n", (word32)inLen, in);
-        LogHex((byte*) in, 0, inLen);
-        LogStr("out[%u]: [%p]\n", (word32)outLen, out);
-        LogHex((byte*) out, 0, outLen);
+        if (ret >= 0) {
+            LogStr("in[%u]: [%p]\n", (word32)inLen, in);
+            LogHex((byte*) in, 0, inLen);
+            LogStr("out[%u]: [%p]\n", (word32)outLen, out);
+            LogHex((byte*) out, 0, outLen);
+        }
     }
 
     releaseByteArray(env, in_object, in, 1);
@@ -2283,6 +2631,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1RsaPrivateKeyDecode_1
 #if defined(HAVE_FIPS) && !defined(NO_RSA)
 
     jlong tmpIdx;
+    word32 tmpIdx32;
     byte* input = NULL;
     RsaKey* key = NULL;
 
@@ -2293,28 +2642,30 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1RsaPrivateKeyDecode_1
     }
 
     input = getDirectBufferAddress(env, input_object);
-    if (!input)
+    if (!fipsCheckDirectSz(env, input_object, inSz)) {
         return BAD_FUNC_ARG;
+    }
 
     (*env)->GetLongArrayRegion(env, inOutIdx, 0, 1, &tmpIdx);
     if ((*env)->ExceptionOccurred(env)) {
         return BAD_FUNC_ARG;
     }
+    tmpIdx32 = (word32)tmpIdx;
 
     #if (HAVE_FIPS_VERSION >= 2)
-        ret = 0; wc_RsaPrivateKeyDecode(input, (word32*) &tmpIdx, key,
-                                        (word32)inSz);
+        ret = wc_RsaPrivateKeyDecode(input, &tmpIdx32, key, (word32)inSz);
     #else
-        ret = 0; RsaPrivateKeyDecode_fips(input, (word32*) &tmpIdx, key,
-                                          (word32)inSz);
+        ret = RsaPrivateKeyDecode_fips(input, &tmpIdx32, key, (word32)inSz);
     #endif
 
+    tmpIdx = (jlong)tmpIdx32;
     (*env)->SetLongArrayRegion(env, inOutIdx, 0, 1, &tmpIdx);
 
     LogStr("RsaPrivateKeyDecode_fips(input, inOutIdx, key=%p, inSz) = %d\n",
         key, ret);
-    LogStr("input[%u]: [%p]\n", (word32)inSz, input);
-    LogHex((byte*) input, 0, inSz);
+    if (ret >= 0) {
+        LogStr("input[%u]: [%p]\n", (word32)inSz, input);
+    }
 
 #endif
 
@@ -2330,7 +2681,10 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1RsaPrivateKeyDecode_1
 #if defined(HAVE_FIPS) && !defined(NO_RSA)
 
     jlong tmpIdx;
+    word32 tmpIdx32;
     byte* input = NULL;
+    word32 inputLen = 0;
+    jboolean inputIsCopy = JNI_FALSE;
     RsaKey* key = NULL;
 
     key = (RsaKey*) getNativeStruct(env, rsa_object);
@@ -2339,33 +2693,39 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1RsaPrivateKeyDecode_1
         return BAD_FUNC_ARG;
     }
 
-    input = getByteArray(env, input_object);
+    input = getByteArrayIsCopy(env, input_object, &inputIsCopy);
+    inputLen = getByteArrayLength(env, input_object);
 
     (*env)->GetLongArrayRegion(env, inOutIdx, 0, 1, &tmpIdx);
     if ((*env)->ExceptionOccurred(env)) {
-        releaseByteArray(env, input_object, input, 1);
+        releaseByteArrayZeroize(env, input_object, input, inputLen,
+            inputIsCopy, 1);
         return BAD_FUNC_ARG;
     }
+    tmpIdx32 = (word32)tmpIdx;
 
+    if (!input || !fipsCheckArraySz(env, input_object, inSz)) {
+        ret = BAD_FUNC_ARG;
+    }
+    else {
     #if (HAVE_FIPS_VERSION >= 2)
-        ret = (!input || !key)
-            ? BAD_FUNC_ARG
-            : wc_RsaPrivateKeyDecode(input, (word32*) &tmpIdx, key, (word32)inSz);
+        ret = wc_RsaPrivateKeyDecode(input, &tmpIdx32, key, (word32)inSz);
     #else
-        ret = (!input || !key)
-            ? BAD_FUNC_ARG
-            : RsaPrivateKeyDecode_fips(input, (word32*) &tmpIdx, key,
-                                       (word32)inSz);
+        ret = RsaPrivateKeyDecode_fips(input, &tmpIdx32, key, (word32)inSz);
     #endif
+    }
 
+    tmpIdx = (jlong)tmpIdx32;
     (*env)->SetLongArrayRegion(env, inOutIdx, 0, 1, &tmpIdx);
 
     LogStr("RsaPrivateKeyDecode_fips(input, inOutIdx, key=%p, inSz) = %d\n",
         key, ret);
-    LogStr("input[%u]: [%p]\n", (word32)inSz, input);
-    LogHex((byte*) input, 0, inSz);
+    if (ret >= 0) {
+        LogStr("input[%u]: [%p]\n", (word32)inSz, input);
+    }
 
-    releaseByteArray(env, input_object, input, 1);
+    releaseByteArrayZeroize(env, input_object, input, inputLen,
+        inputIsCopy, 1);
 
 #endif
 
@@ -2381,6 +2741,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1RsaPublicKeyDecode_1f
 #if defined(HAVE_FIPS) && !defined(NO_RSA)
 
     jlong tmpIdx;
+    word32 tmpIdx32;
     byte* input = NULL;
     RsaKey* key = NULL;
 
@@ -2390,28 +2751,31 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1RsaPublicKeyDecode_1f
     }
 
     input = getDirectBufferAddress(env, input_object);
-    if (!input)
+    if (!fipsCheckDirectSz(env, input_object, inSz)) {
         return BAD_FUNC_ARG;
+    }
 
     (*env)->GetLongArrayRegion(env, inOutIdx, 0, 1, &tmpIdx);
     if ((*env)->ExceptionOccurred(env)) {
         return BAD_FUNC_ARG;
     }
+    tmpIdx32 = (word32)tmpIdx;
 
     #if (HAVE_FIPS_VERSION >= 2)
-        ret = wc_RsaPublicKeyDecode(input, (word32*) &tmpIdx, key,
-                                    (word32)inSz);
+        ret = wc_RsaPublicKeyDecode(input, &tmpIdx32, key, (word32)inSz);
     #else
-        ret = RsaPublicKeyDecode_fips(input, (word32*) &tmpIdx, key,
-                                      (word32)inSz);
+        ret = RsaPublicKeyDecode_fips(input, &tmpIdx32, key, (word32)inSz);
     #endif
 
+    tmpIdx = (jlong)tmpIdx32;
     (*env)->SetLongArrayRegion(env, inOutIdx, 0, 1, &tmpIdx);
 
     LogStr("RsaPublicKeyDecode_fips(input, inOutIdx, key=%p, inSz) = %d\n", key,
         ret);
-    LogStr("input[%u]: [%p]\n", (word32)inSz, input);
-    LogHex((byte*) input, 0, inSz);
+    if (ret >= 0) {
+        LogStr("input[%u]: [%p]\n", (word32)inSz, input);
+        LogHex((byte*) input, 0, inSz);
+    }
 
 #endif
 
@@ -2427,6 +2791,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1RsaPublicKeyDecode_1f
 #if defined(HAVE_FIPS) && !defined(NO_RSA)
 
     jlong tmpIdx;
+    word32 tmpIdx32;
     byte* input = NULL;
     RsaKey* key = NULL;
 
@@ -2442,24 +2807,28 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1RsaPublicKeyDecode_1f
         releaseByteArray(env, input_object, input, 1);
         return BAD_FUNC_ARG;
     }
-    #if (HAVE_FIPS_VERSION >= 2)
-        ret = (!input)
-            ? BAD_FUNC_ARG
-            : wc_RsaPublicKeyDecode(input, (word32*) &tmpIdx, key,
-                                    (word32)inSz);
-    #else
-        ret = (!input)
-            ? BAD_FUNC_ARG
-            : RsaPublicKeyDecode_fips(input, (word32*) &tmpIdx, key,
-                                      (word32)inSz);
-    #endif
+    tmpIdx32 = (word32)tmpIdx;
 
+    if (!input || !fipsCheckArraySz(env, input_object, inSz)) {
+        ret = BAD_FUNC_ARG;
+    }
+    else {
+    #if (HAVE_FIPS_VERSION >= 2)
+        ret = wc_RsaPublicKeyDecode(input, &tmpIdx32, key, (word32)inSz);
+    #else
+        ret = RsaPublicKeyDecode_fips(input, &tmpIdx32, key, (word32)inSz);
+    #endif
+    }
+
+    tmpIdx = (jlong)tmpIdx32;
     (*env)->SetLongArrayRegion(env, inOutIdx, 0, 1, &tmpIdx);
 
     LogStr("RsaPublicKeyDecode_fips(input, inOutIdx, key=%p, inSz) = %d\n", key,
         ret);
-    LogStr("input[%u]: [%p]\n", (word32)inSz, input);
-    LogHex((byte*) input, 0, inSz);
+    if (ret >= 0) {
+        LogStr("input[%u]: [%p]\n", (word32)inSz, input);
+        LogHex((byte*) input, 0, inSz);
+    }
 
     releaseByteArray(env, input_object, input, 1);
 
@@ -2514,8 +2883,9 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1ShaUpdate_1fips__Lcom
     }
 
     data = getDirectBufferAddress(env, data_buffer);
-    if (!data)
+    if (!fipsCheckDirectSz(env, data_buffer, len)) {
         return BAD_FUNC_ARG;
+    }
 
     #if FIPS_VERSION_GT(5,0)
         ret = wc_ShaUpdate_fips(sha, data, (word32)len);
@@ -2524,8 +2894,10 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1ShaUpdate_1fips__Lcom
     #endif
 
     LogStr("ShaUpdate_fips(sha=%p, data, len) = %d\n", sha, ret);
-    LogStr("data[%u]: [%p]\n", (word32)len, data);
-    LogHex(data, 0, len);
+    if (ret >= 0) {
+        LogStr("data[%u]: [%p]\n", (word32)len, data);
+        LogHex(data, 0, len);
+    }
 
 #endif
 
@@ -2550,7 +2922,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1ShaUpdate_1fips__Lcom
 
     data = getByteArray(env, data_buffer);
 
-    if (data == NULL) {
+    if (data == NULL || !fipsCheckArraySz(env, data_buffer, len)) {
         ret = BAD_FUNC_ARG;
     }
     else {
@@ -2562,8 +2934,10 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1ShaUpdate_1fips__Lcom
     }
 
     LogStr("ShaUpdate_fips(sha=%p, data, len) = %d\n", sha, ret);
-    LogStr("data[%u]: [%p]\n", (word32)len, data);
-    LogHex(data, 0, len);
+    if (ret >= 0) {
+        LogStr("data[%u]: [%p]\n", (word32)len, data);
+        LogHex(data, 0, len);
+    }
 
     releaseByteArray(env, data_buffer, data, 1);
 
@@ -2588,8 +2962,9 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1ShaFinal_1fips__Lcom_
     }
 
     hash = getDirectBufferAddress(env, hash_buffer);
-    if (!hash)
+    if (!fipsCheckDirectSz(env, hash_buffer, SHA_DIGEST_SIZE)) {
         return BAD_FUNC_ARG;
+    }
 
     #if FIPS_VERSION_GT(5,0)
         ret = wc_ShaFinal_fips(sha, hash);
@@ -2598,8 +2973,10 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1ShaFinal_1fips__Lcom_
     #endif
 
     LogStr("ShaFinal_fips(sha=%p, hash) = %d\n", sha, ret);
-    LogStr("hash[%u]: [%p]\n", (word32)SHA_DIGEST_SIZE, hash);
-    LogHex(hash, 0, SHA_DIGEST_SIZE);
+    if (ret >= 0) {
+        LogStr("hash[%u]: [%p]\n", (word32)SHA_DIGEST_SIZE, hash);
+        LogHex(hash, 0, SHA_DIGEST_SIZE);
+    }
 
 #endif
 
@@ -2623,7 +3000,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1ShaFinal_1fips__Lcom_
 
     hash = getByteArray(env, hash_buffer);
 
-    if (hash == NULL) {
+    if (hash == NULL || !fipsCheckArraySz(env, hash_buffer, SHA_DIGEST_SIZE)) {
         ret = BAD_FUNC_ARG;
     }
     else {
@@ -2635,8 +3012,10 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1ShaFinal_1fips__Lcom_
     }
 
     LogStr("ShaFinal_fips(sha=%p, hash) = %d\n", sha, ret);
-    LogStr("hash[%u]: [%p]\n", (word32)SHA_DIGEST_SIZE, hash);
-    LogHex(hash, 0, SHA_DIGEST_SIZE);
+    if (ret >= 0) {
+        LogStr("hash[%u]: [%p]\n", (word32)SHA_DIGEST_SIZE, hash);
+        LogHex(hash, 0, SHA_DIGEST_SIZE);
+    }
 
     releaseByteArray(env, hash_buffer, hash, ret);
 
@@ -2687,8 +3066,9 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Sha256Update_1fips__L
     }
 
     data = getDirectBufferAddress(env, data_buffer);
-    if (!data)
+    if (!fipsCheckDirectSz(env, data_buffer, len)) {
         return BAD_FUNC_ARG;
+    }
 
     #if FIPS_VERSION_GT(5,0)
         ret = wc_Sha256Update_fips(sha, data, (word32)len);
@@ -2697,8 +3077,10 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Sha256Update_1fips__L
     #endif
 
     LogStr("Sha256Update_fips(sha=%p, data, len) = %d\n", sha, ret);
-    LogStr("data[%u]: [%p]\n", (word32)len, data);
-    LogHex(data, 0, len);
+    if (ret >= 0) {
+        LogStr("data[%u]: [%p]\n", (word32)len, data);
+        LogHex(data, 0, len);
+    }
 
 #endif
 
@@ -2723,7 +3105,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Sha256Update_1fips__L
 
     data = getByteArray(env, data_buffer);
 
-    if (data == NULL) {
+    if (data == NULL || !fipsCheckArraySz(env, data_buffer, len)) {
         ret = BAD_FUNC_ARG;
     }
     else {
@@ -2735,8 +3117,10 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Sha256Update_1fips__L
     }
 
     LogStr("Sha256Update_fips(sha=%p, data, len) = %d\n", sha, ret);
-    LogStr("data[%u]: [%p]\n", (word32)len, data);
-    LogHex(data, 0, len);
+    if (ret >= 0) {
+        LogStr("data[%u]: [%p]\n", (word32)len, data);
+        LogHex(data, 0, len);
+    }
 
     releaseByteArray(env, data_buffer, data, 1);
 
@@ -2761,8 +3145,9 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Sha256Final_1fips__Lc
     }
 
     hash = getDirectBufferAddress(env, hash_buffer);
-    if (!hash)
+    if (!fipsCheckDirectSz(env, hash_buffer, SHA256_DIGEST_SIZE)) {
         return BAD_FUNC_ARG;
+    }
 
     #if FIPS_VERSION_GT(5,0)
         ret = wc_Sha256Final_fips(sha, hash);
@@ -2771,8 +3156,10 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Sha256Final_1fips__Lc
     #endif
 
     LogStr("Sha256Final_fips(sha=%p, hash) = %d\n", sha, ret);
-    LogStr("hash[%u]: [%p]\n", (word32)SHA256_DIGEST_SIZE, hash);
-    LogHex(hash, 0, SHA256_DIGEST_SIZE);
+    if (ret >= 0) {
+        LogStr("hash[%u]: [%p]\n", (word32)SHA256_DIGEST_SIZE, hash);
+        LogHex(hash, 0, SHA256_DIGEST_SIZE);
+    }
 
 #endif
 
@@ -2796,7 +3183,8 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Sha256Final_1fips__Lc
 
     hash = getByteArray(env, hash_buffer);
 
-    if (hash == NULL) {
+    if (hash == NULL ||
+        !fipsCheckArraySz(env, hash_buffer, SHA256_DIGEST_SIZE)) {
         ret = BAD_FUNC_ARG;
     }
     else {
@@ -2808,8 +3196,10 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Sha256Final_1fips__Lc
     }
 
     LogStr("Sha256Final_fips(sha=%p, hash) = %d\n", sha, ret);
-    LogStr("hash[%u]: [%p]\n", (word32)SHA256_DIGEST_SIZE, hash);
-    LogHex(hash, 0, SHA256_DIGEST_SIZE);
+    if (ret >= 0) {
+        LogStr("hash[%u]: [%p]\n", (word32)SHA256_DIGEST_SIZE, hash);
+        LogHex(hash, 0, SHA256_DIGEST_SIZE);
+    }
 
     releaseByteArray(env, hash_buffer, hash, ret);
 
@@ -2825,7 +3215,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1InitSha384_1fips(
 {
     jint ret = NOT_COMPILED_IN;
 
-#if defined(HAVE_FIPS) && defined(WOLFSSL_SHA512)
+#if defined(HAVE_FIPS) && defined(WOLFSSL_SHA384)
 
     wc_Sha384* sha = (wc_Sha384*) getNativeStruct(env, sha_object);
     if ((!sha) || ((*env)->ExceptionOccurred(env))) {
@@ -2849,7 +3239,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Sha384Update_1fips__L
 {
     jint ret = NOT_COMPILED_IN;
 
-#if defined(HAVE_FIPS) && defined(WOLFSSL_SHA512)
+#if defined(HAVE_FIPS) && defined(WOLFSSL_SHA384)
 
     wc_Sha384* sha = NULL;
     byte* data = NULL;
@@ -2860,8 +3250,9 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Sha384Update_1fips__L
     }
 
     data = getDirectBufferAddress(env, data_buffer);
-    if (!data)
+    if (!fipsCheckDirectSz(env, data_buffer, len)) {
         return BAD_FUNC_ARG;
+    }
 
     #if FIPS_VERSION_GT(5,0)
         ret = wc_Sha384Update_fips(sha, data, (word32)len);
@@ -2870,8 +3261,10 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Sha384Update_1fips__L
     #endif
 
     LogStr("Sha384Update_fips(sha=%p, data, len) = %d\n", sha, ret);
-    LogStr("data[%u]: [%p]\n", (word32)len, data);
-    LogHex(data, 0, len);
+    if (ret >= 0) {
+        LogStr("data[%u]: [%p]\n", (word32)len, data);
+        LogHex(data, 0, len);
+    }
 
 #endif
 
@@ -2884,7 +3277,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Sha384Update_1fips__L
 {
     jint ret = NOT_COMPILED_IN;
 
-#if defined(HAVE_FIPS) && defined(WOLFSSL_SHA512)
+#if defined(HAVE_FIPS) && defined(WOLFSSL_SHA384)
 
     wc_Sha384* sha = NULL;
     byte* data = NULL;
@@ -2896,7 +3289,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Sha384Update_1fips__L
 
     data = getByteArray(env, data_buffer);
 
-    if (data == NULL) {
+    if (data == NULL || !fipsCheckArraySz(env, data_buffer, len)) {
         ret = BAD_FUNC_ARG;
     }
     else {
@@ -2908,8 +3301,10 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Sha384Update_1fips__L
     }
 
     LogStr("Sha384Update_fips(sha=%p, data, len) = %d\n", sha, ret);
-    LogStr("data[%u]: [%p]\n", (word32)len, data);
-    LogHex(data, 0, len);
+    if (ret >= 0) {
+        LogStr("data[%u]: [%p]\n", (word32)len, data);
+        LogHex(data, 0, len);
+    }
 
     releaseByteArray(env, data_buffer, data, 1);
 
@@ -2923,7 +3318,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Sha384Final_1fips__Lc
 {
     jint ret = NOT_COMPILED_IN;
 
-#if defined(HAVE_FIPS) && defined(WOLFSSL_SHA512)
+#if defined(HAVE_FIPS) && defined(WOLFSSL_SHA384)
 
     wc_Sha384* sha = NULL;
     byte* hash = NULL;
@@ -2934,8 +3329,9 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Sha384Final_1fips__Lc
     }
 
     hash = getDirectBufferAddress(env, hash_buffer);
-    if (!hash)
+    if (!fipsCheckDirectSz(env, hash_buffer, SHA384_DIGEST_SIZE)) {
         return BAD_FUNC_ARG;
+    }
 
     #if FIPS_VERSION_GT(5,0)
         ret = wc_Sha384Final_fips(sha, hash);
@@ -2944,8 +3340,10 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Sha384Final_1fips__Lc
     #endif
 
     LogStr("Sha384Final_fips(sha=%p, hash) = %d\n", sha, ret);
-    LogStr("hash[%u]: [%p]\n", (word32)SHA384_DIGEST_SIZE, hash);
-    LogHex(hash, 0, SHA384_DIGEST_SIZE);
+    if (ret >= 0) {
+        LogStr("hash[%u]: [%p]\n", (word32)SHA384_DIGEST_SIZE, hash);
+        LogHex(hash, 0, SHA384_DIGEST_SIZE);
+    }
 
 #endif
 
@@ -2957,7 +3355,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Sha384Final_1fips__Lc
 {
     jint ret = NOT_COMPILED_IN;
 
-#if defined(HAVE_FIPS) && defined(WOLFSSL_SHA512)
+#if defined(HAVE_FIPS) && defined(WOLFSSL_SHA384)
 
     wc_Sha384* sha = NULL;
     byte* hash = NULL;
@@ -2969,7 +3367,8 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Sha384Final_1fips__Lc
 
     hash = getByteArray(env, hash_buffer);
 
-    if (hash == NULL) {
+    if (hash == NULL ||
+        !fipsCheckArraySz(env, hash_buffer, SHA384_DIGEST_SIZE)) {
         ret = BAD_FUNC_ARG;
     }
     else {
@@ -2981,8 +3380,10 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Sha384Final_1fips__Lc
     }
 
     LogStr("Sha384Final_fips(sha=%p, hash) = %d\n", sha, ret);
-    LogStr("hash[%u]: [%p]\n", (word32)SHA384_DIGEST_SIZE, hash);
-    LogHex(hash, 0, SHA384_DIGEST_SIZE);
+    if (ret >= 0) {
+        LogStr("hash[%u]: [%p]\n", (word32)SHA384_DIGEST_SIZE, hash);
+        LogHex(hash, 0, SHA384_DIGEST_SIZE);
+    }
 
     releaseByteArray(env, hash_buffer, hash, ret);
 
@@ -3033,8 +3434,9 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Sha512Update_1fips__L
     }
 
     data = getDirectBufferAddress(env, data_buffer);
-    if (!data)
+    if (!fipsCheckDirectSz(env, data_buffer, len)) {
         return BAD_FUNC_ARG;
+    }
 
     #if FIPS_VERSION_GT(5,0)
         ret = wc_Sha512Update_fips(sha, data, (word32)len);
@@ -3043,8 +3445,10 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Sha512Update_1fips__L
     #endif
 
     LogStr("Sha512Update_fips(sha=%p, data, len) = %d\n", sha, ret);
-    LogStr("data[%u]: [%p]\n", (word32)len, data);
-    LogHex(data, 0, len);
+    if (ret >= 0) {
+        LogStr("data[%u]: [%p]\n", (word32)len, data);
+        LogHex(data, 0, len);
+    }
 
 #endif
 
@@ -3069,7 +3473,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Sha512Update_1fips__L
 
     data = getByteArray(env, data_buffer);
 
-    if (data == NULL) {
+    if (data == NULL || !fipsCheckArraySz(env, data_buffer, len)) {
         ret = BAD_FUNC_ARG;
     }
     else {
@@ -3081,8 +3485,10 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Sha512Update_1fips__L
     }
 
     LogStr("Sha512Update_fips(sha=%p, data, len) = %d\n", sha, ret);
-    LogStr("data[%u]: [%p]\n", (word32)len, data);
-    LogHex(data, 0, len);
+    if (ret >= 0) {
+        LogStr("data[%u]: [%p]\n", (word32)len, data);
+        LogHex(data, 0, len);
+    }
 
     releaseByteArray(env, data_buffer, data, 1);
 
@@ -3107,8 +3513,9 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Sha512Final_1fips__Lc
     }
 
     hash = getDirectBufferAddress(env, hash_buffer);
-    if (!hash)
+    if (!fipsCheckDirectSz(env, hash_buffer, SHA512_DIGEST_SIZE)) {
         return BAD_FUNC_ARG;
+    }
 
     #if FIPS_VERSION_GT(5,0)
         ret = wc_Sha512Final_fips(sha, hash);
@@ -3117,8 +3524,10 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Sha512Final_1fips__Lc
     #endif
 
     LogStr("Sha512Final_fips(sha=%p, hash) = %d\n", sha, ret);
-    LogStr("hash[%u]: [%p]\n", (word32)SHA512_DIGEST_SIZE, hash);
-    LogHex(hash, 0, SHA512_DIGEST_SIZE);
+    if (ret >= 0) {
+        LogStr("hash[%u]: [%p]\n", (word32)SHA512_DIGEST_SIZE, hash);
+        LogHex(hash, 0, SHA512_DIGEST_SIZE);
+    }
 
 #endif
 
@@ -3142,7 +3551,8 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Sha512Final_1fips__Lc
 
     hash = getByteArray(env, hash_buffer);
 
-    if (hash == NULL) {
+    if (hash == NULL ||
+        !fipsCheckArraySz(env, hash_buffer, SHA512_DIGEST_SIZE)) {
         ret = BAD_FUNC_ARG;
     }
     else {
@@ -3154,8 +3564,10 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Sha512Final_1fips__Lc
     }
 
     LogStr("Sha512Final_fips(sha=%p, hash) = %d\n", sha, ret);
-    LogStr("hash[%u]: [%p]\n", (word32)SHA512_DIGEST_SIZE, hash);
-    LogHex(hash, 0, SHA512_DIGEST_SIZE);
+    if (ret >= 0) {
+        LogStr("hash[%u]: [%p]\n", (word32)SHA512_DIGEST_SIZE, hash);
+        LogHex(hash, 0, SHA512_DIGEST_SIZE);
+    }
 
     releaseByteArray(env, hash_buffer, hash, ret);
 
@@ -3226,24 +3638,27 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1RsaPublicEncrypt_1fip
      * Providing an rng is optional. RNG_GenerateBlock will return BAD_FUNC_ARG
      * on a NULL rng if an RNG is needed by RsaPad.
      */
-    if (!in || !out)
+    if (!fipsCheckDirectSz(env, in_object, inLen) ||
+        !fipsCheckDirectSz(env, out_object, outLen)) {
         return BAD_FUNC_ARG;
+    }
 
     #if FIPS_VERSION_GT(5,0)
         ret = wc_RsaPublicEncrypt_fips(in, (word32)inLen, out, (word32)outLen,
-                                    key, rng);
+            key, rng);
     #else
         ret = RsaPublicEncrypt_fips(in, (word32)inLen, out, (word32)outLen,
-                                    key, rng);
+            key, rng);
     #endif
 
     LogStr(
         "RsaPublicEncrypt_fips(in, inLen, out, outLen, key=%p, rng=%p) = %d\n",
         key, rng, ret);
-    LogStr("in[%u]: [%p]\n", (word32)inLen, in);
-    LogHex((byte*) in, 0, inLen);
-    LogStr("out[%u]: [%p]\n", (word32)outLen, out);
-    LogHex((byte*) out, 0, outLen);
+    if (ret >= 0) {
+        LogStr("in[%u]: [%p]\n", (word32)inLen, in);
+        LogStr("out[%u]: [%p]\n", (word32)outLen, out);
+        LogHex((byte*) out, 0, outLen);
+    }
 
 #endif
 
@@ -3260,6 +3675,8 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1RsaPublicEncrypt_1fip
 
     byte* in    = NULL;
     byte* out   = NULL;
+    word32 inSz = 0;
+    jboolean inIsCopy = JNI_FALSE;
     RsaKey* key = NULL;
     RNG* rng    = NULL;
 
@@ -3273,14 +3690,17 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1RsaPublicEncrypt_1fip
         return BAD_FUNC_ARG;
     }
 
-    in  = getByteArray(env, in_object);
+    in  = getByteArrayIsCopy(env, in_object, &inIsCopy);
+    inSz = getByteArrayLength(env, in_object);
     out = getByteArray(env, out_object);
 
     /**
      * Providing an rng is optional. RNG_GenerateBlock will return BAD_FUNC_ARG
      * on a NULL rng if an RNG is needed by RsaPad.
      */
-    if (in == NULL || out == NULL) {
+    if (in == NULL || out == NULL ||
+        !fipsCheckArraySz(env, in_object, inLen) ||
+        !fipsCheckArraySz(env, out_object, outLen)) {
         ret = BAD_FUNC_ARG;
     }
     else {
@@ -3296,12 +3716,13 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1RsaPublicEncrypt_1fip
     LogStr(
         "RsaPublicEncrypt_fips(in, inLen, out, outLen, key=%p, rng=%p) = %d\n",
         key, rng, ret);
-    LogStr("in[%u]: [%p]\n", (word32)inLen, in);
-    LogHex((byte*) in, 0, inLen);
-    LogStr("out[%u]: [%p]\n", (word32)outLen, out);
-    LogHex((byte*) out, 0, outLen);
+    if (ret >= 0) {
+        LogStr("in[%u]: [%p]\n", (word32)inLen, in);
+        LogStr("out[%u]: [%p]\n", (word32)outLen, out);
+        LogHex((byte*) out, 0, outLen);
+    }
 
-    releaseByteArray(env, in_object, in, 1);
+    releaseByteArrayZeroize(env, in_object, in, inSz, inIsCopy, 1);
     releaseByteArray(env, out_object, out, ret < 0);
 
 #endif
@@ -3329,8 +3750,10 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1RsaPrivateDecrypt_1fi
     in  = getDirectBufferAddress(env, in_object);
     out = getDirectBufferAddress(env, out_object);
 
-    if (!in || !out)
+    if (!fipsCheckDirectSz(env, in_object, inLen) ||
+        !fipsCheckDirectSz(env, out_object, outLen)) {
         return BAD_FUNC_ARG;
+    }
 
     #if FIPS_VERSION_GT(5,0)
         ret = wc_RsaPrivateDecrypt_fips(in, (word32)inLen, out,
@@ -3342,10 +3765,11 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1RsaPrivateDecrypt_1fi
 
     LogStr("RsaPrivateDecrypt_fips(in, inLen, out, outLen, key=%p) = %d\n", key,
         ret);
-    LogStr("in[%u]: [%p]\n", (word32)inLen, in);
-    LogHex((byte*) in, 0, inLen);
-    LogStr("out[%u]: [%p]\n", (word32)outLen, out);
-    LogHex((byte*) out, 0, outLen);
+    if (ret >= 0) {
+        LogStr("in[%u]: [%p]\n", (word32)inLen, in);
+        LogHex((byte*) in, 0, inLen);
+        LogStr("out[%u]: [%p]\n", (word32)outLen, out);
+    }
 
 #endif
 
@@ -3362,6 +3786,8 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1RsaPrivateDecrypt_1fi
 
     byte* in = NULL;
     byte* out = NULL;
+    word32 outSz = 0;
+    jboolean outIsCopy = JNI_FALSE;
     RsaKey* key = NULL;
 
     key = (RsaKey*) getNativeStruct(env, rsa_object);
@@ -3370,9 +3796,12 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1RsaPrivateDecrypt_1fi
     }
 
     in  = getByteArray(env, in_object);
-    out = getByteArray(env, out_object);
+    out = getByteArrayIsCopy(env, out_object, &outIsCopy);
+    outSz = getByteArrayLength(env, out_object);
 
-    if (in == NULL || out == NULL) {
+    if (in == NULL || out == NULL ||
+        !fipsCheckArraySz(env, in_object, inLen) ||
+        !fipsCheckArraySz(env, out_object, outLen)) {
         ret = BAD_FUNC_ARG;
     }
     else {
@@ -3387,13 +3816,14 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1RsaPrivateDecrypt_1fi
 
     LogStr("RsaPrivateDecrypt_fips(in, inLen, out, outLen, key=%p) = %d\n", key,
         ret);
-    LogStr("in[%u]: [%p]\n", (word32)inLen, in);
-    LogHex((byte*) in, 0, inLen);
-    LogStr("out[%u]: [%p]\n", (word32)outLen, out);
-    LogHex((byte*) out, 0, outLen);
+    if (ret >= 0) {
+        LogStr("in[%u]: [%p]\n", (word32)inLen, in);
+        LogHex((byte*) in, 0, inLen);
+        LogStr("out[%u]: [%p]\n", (word32)outLen, out);
+    }
 
     releaseByteArray(env, in_object, in, 1);
-    releaseByteArray(env, out_object, out, ret < 0);
+    releaseByteArrayZeroize(env, out_object, out, outSz, outIsCopy, ret < 0);
 
 #endif
 
@@ -3441,8 +3871,9 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Md5Update__Lcom_wolfs
     }
 
     data = getDirectBufferAddress(env, data_buffer);
-    if (!data)
+    if (!fipsCheckDirectSz(env, data_buffer, len)) {
         return BAD_FUNC_ARG;
+    }
 
     Md5Update(md5, data, (word32)len);
     ret = com_wolfssl_wolfcrypt_WolfCrypt_SUCCESS;
@@ -3473,16 +3904,19 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Md5Update__Lcom_wolfs
     }
 
     data = getByteArray(env, data_buffer);
-    if (!data)
+    if (!data || !fipsCheckArraySz(env, data_buffer, len)) {
         ret = BAD_FUNC_ARG;
+    }
     else {
         Md5Update(md5, data, (word32)len);
         ret = com_wolfssl_wolfcrypt_WolfCrypt_SUCCESS;
     }
 
     LogStr("Md5Update_fips(md5=%p, data, len) = %d\n", md5, ret);
-    LogStr("data[%u]: [%p]\n", (word32)len, data);
-    LogHex(data, 0, len);
+    if (ret >= 0) {
+        LogStr("data[%u]: [%p]\n", (word32)len, data);
+        LogHex(data, 0, len);
+    }
 
     releaseByteArray(env, data_buffer, data, 1);
 
@@ -3507,8 +3941,9 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Md5Final__Lcom_wolfss
     }
 
     hash = getDirectBufferAddress(env, hash_buffer);
-    if (!hash)
+    if (!fipsCheckDirectSz(env, hash_buffer, MD5_DIGEST_SIZE)) {
         return BAD_FUNC_ARG;
+    }
 
     Md5Final(md5, hash);
     ret = com_wolfssl_wolfcrypt_WolfCrypt_SUCCESS;
@@ -3538,16 +3973,19 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1Md5Final__Lcom_wolfss
     }
 
     hash = getByteArray(env, hash_buffer);
-    if (!hash)
+    if (!hash || !fipsCheckArraySz(env, hash_buffer, MD5_DIGEST_SIZE)) {
         ret = BAD_FUNC_ARG;
+    }
     else {
         Md5Final(md5, hash);
         ret = com_wolfssl_wolfcrypt_WolfCrypt_SUCCESS;
     }
 
     LogStr("Md5Final_fips(md5=%p, hash) = %d\n", md5, ret);
-    LogStr("hash[%u]: [%p]\n", (word32)MD5_DIGEST_SIZE, hash);
-    LogHex(hash, 0, MD5_DIGEST_SIZE);
+    if (ret >= 0) {
+        LogStr("hash[%u]: [%p]\n", (word32)MD5_DIGEST_SIZE, hash);
+        LogHex(hash, 0, MD5_DIGEST_SIZE);
+    }
 
     releaseByteArray(env, hash_buffer, hash, ret);
 
@@ -3604,6 +4042,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1DhGenerateKeyPair__Lc
     byte* priv = NULL;
     byte* pub  = NULL;
     jlong tmpPrivSz, tmpPubSz;
+    word32 tmpPrivSz32, tmpPubSz32;
 
     key = (DhKey*) getNativeStruct(env, key_object);
     if ((!key) || ((*env)->ExceptionOccurred(env))) {
@@ -3631,8 +4070,18 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1DhGenerateKeyPair__Lc
         return BAD_FUNC_ARG;
     }
 
-    ret = wc_DhGenerateKeyPair(key, rng, priv, (word32*) &tmpPrivSz,
-                                         pub,  (word32*) &tmpPubSz);
+    if (!fipsCheckDirectSz(env, priv_buffer, tmpPrivSz) ||
+        !fipsCheckDirectSz(env, pub_buffer, tmpPubSz)) {
+        return BAD_FUNC_ARG;
+    }
+
+    tmpPrivSz32 = (word32)tmpPrivSz;
+    tmpPubSz32  = (word32)tmpPubSz;
+
+    ret = wc_DhGenerateKeyPair(key, rng, priv, &tmpPrivSz32, pub, &tmpPubSz32);
+
+    tmpPrivSz = (jlong)tmpPrivSz32;
+    tmpPubSz  = (jlong)tmpPubSz32;
 
     (*env)->SetLongArrayRegion(env, privSz, 0, 1, &tmpPrivSz);
     if ((*env)->ExceptionOccurred(env)) {
@@ -3644,10 +4093,11 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1DhGenerateKeyPair__Lc
 
     LogStr("DhGenerateKeyPair(key=%p, rng=%p, priv, privSz, pub, pubSz) = %d\n",
         key, rng, ret);
-    LogStr("priv[%u]: [%p]\n", (word32)tmpPrivSz, priv);
-    LogHex(priv, 0, tmpPrivSz);
-    LogStr("pub[%u]: [%p]\n", (word32)tmpPubSz, pub);
-    LogHex(pub, 0, tmpPubSz);
+    if (ret >= 0) {
+        LogStr("priv[%u]: [%p]\n", (word32)tmpPrivSz, priv);
+        LogStr("pub[%u]: [%p]\n", (word32)tmpPubSz, pub);
+        LogHex(pub, 0, tmpPubSz);
+    }
 
 #endif
 
@@ -3667,7 +4117,10 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1DhGenerateKeyPair__Lc
     RNG*  rng  = NULL;
     byte* priv = NULL;
     byte* pub  = NULL;
+    word32 privLen = 0;
+    jboolean privIsCopy = JNI_FALSE;
     jlong tmpPrivSz, tmpPubSz;
+    word32 tmpPrivSz32, tmpPubSz32;
 
     key = (DhKey*) getNativeStruct(env, key_object);
     if ((!key) || ((*env)->ExceptionOccurred(env))) {
@@ -3689,17 +4142,30 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1DhGenerateKeyPair__Lc
         return BAD_FUNC_ARG;
     }
 
-    priv = getByteArray(env, priv_buffer);
+    tmpPrivSz32 = (word32)tmpPrivSz;
+    tmpPubSz32  = (word32)tmpPubSz;
+
+    priv = getByteArrayIsCopy(env, priv_buffer, &privIsCopy);
+    privLen = getByteArrayLength(env, priv_buffer);
     pub  = getByteArray(env, pub_buffer);
 
-    ret = (!priv || !pub)
-        ? BAD_FUNC_ARG
-        : wc_DhGenerateKeyPair(key, rng, priv, (word32*) &tmpPrivSz,
-                                         pub,  (word32*) &tmpPubSz);
+    if (!priv || !pub ||
+        !fipsCheckArraySz(env, priv_buffer, tmpPrivSz) ||
+        !fipsCheckArraySz(env, pub_buffer, tmpPubSz)) {
+        ret = BAD_FUNC_ARG;
+    }
+    else {
+        ret = wc_DhGenerateKeyPair(key, rng, priv, &tmpPrivSz32, pub,
+            &tmpPubSz32);
+    }
+
+    tmpPrivSz = (jlong)tmpPrivSz32;
+    tmpPubSz  = (jlong)tmpPubSz32;
 
     (*env)->SetLongArrayRegion(env, privSz, 0, 1, &tmpPrivSz);
     if ((*env)->ExceptionOccurred(env)) {
-        releaseByteArray(env, priv_buffer, priv, ret < 0);
+        releaseByteArrayZeroize(env, priv_buffer, priv, privLen, privIsCopy,
+            ret < 0);
         releaseByteArray(env, pub_buffer, pub, ret < 0);
         return BAD_FUNC_ARG;
     }
@@ -3708,12 +4174,14 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1DhGenerateKeyPair__Lc
 
     LogStr("DhGenerateKeyPair(key=%p, rng=%p, priv, privSz, pub, pubSz) = %d\n",
         key, rng, ret);
-    LogStr("priv[%u]: [%p]\n", (word32)tmpPrivSz, priv);
-    LogHex(priv, 0, tmpPrivSz);
-    LogStr("pub[%u]: [%p]\n", (word32)tmpPubSz, pub);
-    LogHex(pub, 0, tmpPubSz);
+    if (ret >= 0) {
+        LogStr("priv[%u]: [%p]\n", (word32)tmpPrivSz, priv);
+        LogStr("pub[%u]: [%p]\n", (word32)tmpPubSz, pub);
+        LogHex(pub, 0, tmpPubSz);
+    }
 
-    releaseByteArray(env, priv_buffer, priv, ret < 0);
+    releaseByteArrayZeroize(env, priv_buffer, priv, privLen, privIsCopy,
+        ret < 0);
     releaseByteArray(env, pub_buffer, pub, ret < 0);
 
 #endif
@@ -3735,6 +4203,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1DhAgree__Lcom_wolfssl
     byte* priv = NULL;
     byte* pub = NULL;
     jlong tmpAgreeSz;
+    word32 tmpAgreeSz32;
 
     key = (DhKey*) getNativeStruct(env, key_object);
     if ((!key) || ((*env)->ExceptionOccurred(env))) {
@@ -3745,27 +4214,34 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1DhAgree__Lcom_wolfssl
     priv  = getDirectBufferAddress(env, priv_buffer);
     pub   = getDirectBufferAddress(env, pub_buffer);
 
-    if (!agree || !priv || !pub)
+    if (!agree || !fipsCheckDirectSz(env, priv_buffer, privSz) ||
+        !fipsCheckDirectSz(env, pub_buffer, pubSz)) {
         return BAD_FUNC_ARG;
+    }
 
     (*env)->GetLongArrayRegion(env, agreeSz, 0, 1, &tmpAgreeSz);
     if ((*env)->ExceptionOccurred(env)) {
         return BAD_FUNC_ARG;
     }
+    if (!fipsCheckDirectSz(env, agree_buffer, tmpAgreeSz)) {
+        return BAD_FUNC_ARG;
+    }
+    tmpAgreeSz32 = (word32)tmpAgreeSz;
 
-    ret = wc_DhAgree(key, agree, (word32*) &tmpAgreeSz, priv, (word32)privSz,
+    ret = wc_DhAgree(key, agree, &tmpAgreeSz32, priv, (word32)privSz,
                      pub, (word32)pubSz);
 
+    tmpAgreeSz = (jlong)tmpAgreeSz32;
     (*env)->SetLongArrayRegion(env, agreeSz, 0, 1, &tmpAgreeSz);
 
     LogStr("DhAgree(key=%p, agree, agreeSz, priv, privSz, pub, pubSz) = %d\n",
         key, ret);
-    LogStr("agree[%u]: [%p]\n", (word32)tmpAgreeSz, agree);
-    LogHex(agree, 0, tmpAgreeSz);
-    LogStr("priv[%u]: [%p]\n", (word32)privSz, priv);
-    LogHex(priv, 0, privSz);
-    LogStr("pub[%u]: [%p]\n", (word32)pubSz, pub);
-    LogHex(pub, 0, pubSz);
+    if (ret >= 0) {
+        LogStr("agree[%u]: [%p]\n", (word32)tmpAgreeSz, agree);
+        LogStr("priv[%u]: [%p]\n", (word32)privSz, priv);
+        LogStr("pub[%u]: [%p]\n", (word32)pubSz, pub);
+        LogHex(pub, 0, pubSz);
+    }
 
 #endif
 
@@ -3785,7 +4261,12 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1DhAgree__Lcom_wolfssl
     byte* agree = NULL;
     byte* priv  = NULL;
     byte* pub   = NULL;
+    word32 agreeLen = 0;
+    word32 privLen = 0;
+    jboolean agreeIsCopy = JNI_FALSE;
+    jboolean privIsCopy = JNI_FALSE;
     jlong tmpAgreeSz;
+    word32 tmpAgreeSz32;
 
     key = (DhKey*) getNativeStruct(env, key_object);
     if ((!key) || ((*env)->ExceptionOccurred(env))) {
@@ -3796,29 +4277,40 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1DhAgree__Lcom_wolfssl
     if ((*env)->ExceptionOccurred(env)) {
         return BAD_FUNC_ARG;
     }
+    tmpAgreeSz32 = (word32)tmpAgreeSz;
 
-    agree = getByteArray(env, agree_buffer);
-    priv  = getByteArray(env, priv_buffer);
+    agree = getByteArrayIsCopy(env, agree_buffer, &agreeIsCopy);
+    priv  = getByteArrayIsCopy(env, priv_buffer, &privIsCopy);
     pub   = getByteArray(env, pub_buffer);
+    agreeLen = getByteArrayLength(env, agree_buffer);
+    privLen = getByteArrayLength(env, priv_buffer);
 
-    ret = (!key || !agree || !priv || !pub)
-        ? BAD_FUNC_ARG
-        : wc_DhAgree(key, agree, (word32*) &tmpAgreeSz, priv, (word32)privSz,
-                     pub, (word32)pubSz);
+    if (!key || !agree || !priv || !pub ||
+        !fipsCheckArraySz(env, agree_buffer, tmpAgreeSz) ||
+        !fipsCheckArraySz(env, priv_buffer, privSz) ||
+        !fipsCheckArraySz(env, pub_buffer, pubSz)) {
+        ret = BAD_FUNC_ARG;
+    }
+    else {
+        ret = wc_DhAgree(key, agree, &tmpAgreeSz32, priv, (word32)privSz,
+            pub, (word32)pubSz);
+    }
 
+    tmpAgreeSz = (jlong)tmpAgreeSz32;
     (*env)->SetLongArrayRegion(env, agreeSz, 0, 1, &tmpAgreeSz);
 
     LogStr("DhAgree(key=%p, agree, agreeSz, priv, privSz, pub, pubSz) = %d\n",
         key, ret);
-    LogStr("agree[%u]: [%p]\n", (word32)tmpAgreeSz, agree);
-    LogHex(agree, 0, tmpAgreeSz);
-    LogStr("priv[%u]: [%p]\n", (word32)privSz, priv);
-    LogHex(priv, 0, privSz);
-    LogStr("pub[%u]: [%p]\n", (word32)pubSz, pub);
-    LogHex(pub, 0, pubSz);
+    if (ret >= 0) {
+        LogStr("agree[%u]: [%p]\n", (word32)tmpAgreeSz, agree);
+        LogStr("priv[%u]: [%p]\n", (word32)privSz, priv);
+        LogStr("pub[%u]: [%p]\n", (word32)pubSz, pub);
+        LogHex(pub, 0, pubSz);
+    }
 
-    releaseByteArray(env, agree_buffer, agree, ret < 0);
-    releaseByteArray(env, priv_buffer, priv, 1);
+    releaseByteArrayZeroize(env, agree_buffer, agree, agreeLen, agreeIsCopy,
+        ret < 0);
+    releaseByteArrayZeroize(env, priv_buffer, priv, privLen, privIsCopy, 1);
     releaseByteArray(env, pub_buffer, pub, 1);
 
 #endif
@@ -3837,6 +4329,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1DhKeyDecode__Ljava_ni
     DhKey* key  = NULL;
     byte* input = NULL;
     jlong tmpInOutIdx;
+    word32 tmpInOutIdx32;
 
     key = (DhKey*) getNativeStruct(env, key_object);
     if ((!key) || ((*env)->ExceptionOccurred(env))) {
@@ -3844,21 +4337,26 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1DhKeyDecode__Ljava_ni
     }
 
     input = getDirectBufferAddress(env, input_buffer);
-    if (!input)
+    if (!fipsCheckDirectSz(env, input_buffer, inSz)) {
         return BAD_FUNC_ARG;
+    }
 
     (*env)->GetLongArrayRegion(env, inOutIdx, 0, 1, &tmpInOutIdx);
     if ((*env)->ExceptionOccurred(env)) {
         return BAD_FUNC_ARG;
     }
+    tmpInOutIdx32 = (word32)tmpInOutIdx;
 
-    ret = wc_DhKeyDecode(input, (word32*) &tmpInOutIdx, key, (word32)inSz);
+    ret = wc_DhKeyDecode(input, &tmpInOutIdx32, key, (word32)inSz);
 
+    tmpInOutIdx = (jlong)tmpInOutIdx32;
     (*env)->SetLongArrayRegion(env, inOutIdx, 0, 1, &tmpInOutIdx);
 
     LogStr("DhKeyDecode(input, &inOutIdx, key=%p, inSz) = %d\n", key, ret);
-    LogStr("input[%u]: [%p]\n", (word32)inSz, input);
-    LogHex(input, 0, inSz);
+    if (ret >= 0) {
+        LogStr("input[%u]: [%p]\n", (word32)inSz, input);
+        LogHex(input, 0, inSz);
+    }
 
 #endif
 
@@ -3875,7 +4373,10 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1DhKeyDecode___3B_3JLc
 
     DhKey* key  = NULL;
     byte* input = NULL;
+    word32 inputLen = 0;
+    jboolean inputIsCopy = JNI_FALSE;
     jlong tmpInOutIdx;
+    word32 tmpInOutIdx32;
 
     key = (DhKey*) getNativeStruct(env, key_object);
     if ((!key) || ((*env)->ExceptionOccurred(env))) {
@@ -3886,19 +4387,28 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1DhKeyDecode___3B_3JLc
     if ((*env)->ExceptionOccurred(env)) {
         return BAD_FUNC_ARG;
     }
+    tmpInOutIdx32 = (word32)tmpInOutIdx;
 
-    input = getByteArray(env, input_buffer);
-    ret = (!input)
-        ? BAD_FUNC_ARG
-        : wc_DhKeyDecode(input, (word32*) &tmpInOutIdx, key, (word32)inSz);
+    input = getByteArrayIsCopy(env, input_buffer, &inputIsCopy);
+    inputLen = getByteArrayLength(env, input_buffer);
+    if (!input || !fipsCheckArraySz(env, input_buffer, inSz)) {
+        ret = BAD_FUNC_ARG;
+    }
+    else {
+        ret = wc_DhKeyDecode(input, &tmpInOutIdx32, key, (word32)inSz);
+    }
 
+    tmpInOutIdx = (jlong)tmpInOutIdx32;
     (*env)->SetLongArrayRegion(env, inOutIdx, 0, 1, &tmpInOutIdx);
 
     LogStr("DhKeyDecode(input, &inOutIdx, key=%p, inSz) = %d\n", key, ret);
-    LogStr("input[%u]: [%p]\n", (word32)inSz, input);
-    LogHex(input, 0, inSz);
+    if (ret >= 0) {
+        LogStr("input[%u]: [%p]\n", (word32)inSz, input);
+        LogHex(input, 0, inSz);
+    }
 
-    releaseByteArray(env, input_buffer, input, 1);
+    releaseByteArrayZeroize(env, input_buffer, input, inputLen,
+        inputIsCopy, 1);
 
 #endif
 
@@ -3925,16 +4435,20 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1DhSetKey__Lcom_wolfss
     p = getDirectBufferAddress(env, p_buffer);
     g = getDirectBufferAddress(env, g_buffer);
 
-    if (!p || !g)
+    if (!fipsCheckDirectSz(env, p_buffer, pSz) ||
+        !fipsCheckDirectSz(env, g_buffer, gSz)) {
         return BAD_FUNC_ARG;
+    }
 
     ret = wc_DhSetKey(key, p, (word32)pSz, g, (word32)gSz);
 
     LogStr("DhSetKey(key=%p, p, pSz, g, gSz) = %d\n", key, ret);
-    LogStr("p[%u]: [%p]\n", (word32)pSz, p);
-    LogHex(p, 0, pSz);
-    LogStr("g[%u]: [%p]\n", (word32)gSz, g);
-    LogHex(g, 0, gSz);
+    if (ret >= 0) {
+        LogStr("p[%u]: [%p]\n", (word32)pSz, p);
+        LogHex(p, 0, pSz);
+        LogStr("g[%u]: [%p]\n", (word32)gSz, g);
+        LogHex(g, 0, gSz);
+    }
 
 #endif
 
@@ -3961,15 +4475,21 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1DhSetKey__Lcom_wolfss
     p = getByteArray(env, p_buffer);
     g = getByteArray(env, g_buffer);
 
-    ret = (!p || !g)
-        ? BAD_FUNC_ARG
-        : wc_DhSetKey(key, p, (word32)pSz, g, (word32)gSz);
+    if (!p || !g || !fipsCheckArraySz(env, p_buffer, pSz) ||
+        !fipsCheckArraySz(env, g_buffer, gSz)) {
+        ret = BAD_FUNC_ARG;
+    }
+    else {
+        ret = wc_DhSetKey(key, p, (word32)pSz, g, (word32)gSz);
+    }
 
     LogStr("DhSetKey(key=%p, p, pSz, g, gSz) = %d\n", key, ret);
-    LogStr("p[%u]: [%p]\n", (word32)pSz, p);
-    LogHex(p, 0, pSz);
-    LogStr("g[%u]: [%p]\n", (word32)gSz, g);
-    LogHex(g, 0, gSz);
+    if (ret >= 0) {
+        LogStr("p[%u]: [%p]\n", (word32)pSz, p);
+        LogHex(p, 0, pSz);
+        LogStr("g[%u]: [%p]\n", (word32)gSz, g);
+        LogHex(g, 0, gSz);
+    }
 
     releaseByteArray(env, p_buffer, p, 1);
     releaseByteArray(env, g_buffer, g, 1);
@@ -3992,9 +4512,11 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1DhParamsLoad__Ljava_n
     byte* p = getDirectBufferAddress(env, p_buffer);
     byte* g = getDirectBufferAddress(env, g_buffer);
     jlong tmpPInOutSz, tmpGInOutSz;
+    word32 tmpPInOutSz32, tmpGInOutSz32;
 
-    if (!input || !p || !g)
+    if (!fipsCheckDirectSz(env, input_buffer, inSz) || !p || !g) {
         return BAD_FUNC_ARG;
+    }
 
     (*env)->GetLongArrayRegion(env, pInOutSz, 0, 1, &tmpPInOutSz);
     if ((*env)->ExceptionOccurred(env)) {
@@ -4006,8 +4528,19 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1DhParamsLoad__Ljava_n
         return BAD_FUNC_ARG;
     }
 
-    ret = wc_DhParamsLoad(input, (word32)inSz, p, (word32*) &tmpPInOutSz,
-                                            g, (word32*) &tmpGInOutSz);
+    if (!fipsCheckDirectSz(env, p_buffer, tmpPInOutSz) ||
+        !fipsCheckDirectSz(env, g_buffer, tmpGInOutSz)) {
+        return BAD_FUNC_ARG;
+    }
+
+    tmpPInOutSz32 = (word32)tmpPInOutSz;
+    tmpGInOutSz32 = (word32)tmpGInOutSz;
+
+    ret = wc_DhParamsLoad(input, (word32)inSz, p, &tmpPInOutSz32,
+        g, &tmpGInOutSz32);
+
+    tmpPInOutSz = (jlong)tmpPInOutSz32;
+    tmpGInOutSz = (jlong)tmpGInOutSz32;
 
     (*env)->SetLongArrayRegion(env, pInOutSz, 0, 1, &tmpPInOutSz);
     if ((*env)->ExceptionOccurred(env)) {
@@ -4017,12 +4550,14 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1DhParamsLoad__Ljava_n
     (*env)->SetLongArrayRegion(env, gInOutSz, 0, 1, &tmpGInOutSz);
 
     LogStr("DhParamsLoad(input, inSz, p, &pInOutSz, g, &gInOutSz) = %d\n", ret);
-    LogStr("input[%u]: [%p]\n", (word32)inSz, input);
-    LogHex(input, 0, inSz);
-    LogStr("p[%u]: [%p]\n", (word32)tmpPInOutSz, p);
-    LogHex(p, 0, tmpPInOutSz);
-    LogStr("g[%u]: [%p]\n", (word32)tmpGInOutSz, g);
-    LogHex(g, 0, tmpGInOutSz);
+    if (ret >= 0) {
+        LogStr("input[%u]: [%p]\n", (word32)inSz, input);
+        LogHex(input, 0, inSz);
+        LogStr("p[%u]: [%p]\n", (word32)tmpPInOutSz, p);
+        LogHex(p, 0, tmpPInOutSz);
+        LogStr("g[%u]: [%p]\n", (word32)tmpGInOutSz, g);
+        LogHex(g, 0, tmpGInOutSz);
+    }
 
 #endif
 
@@ -4042,6 +4577,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1DhParamsLoad___3BJ_3B
     byte* p = NULL;
     byte* g = NULL;
     jlong tmpPInOutSz, tmpGInOutSz;
+    word32 tmpPInOutSz32, tmpGInOutSz32;
 
     (*env)->GetLongArrayRegion(env, pInOutSz, 0, 1, &tmpPInOutSz);
     if ((*env)->ExceptionOccurred(env)) {
@@ -4053,36 +4589,49 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1DhParamsLoad___3BJ_3B
         return BAD_FUNC_ARG;
     }
 
+    tmpPInOutSz32 = (word32)tmpPInOutSz;
+    tmpGInOutSz32 = (word32)tmpGInOutSz;
+
     input = getByteArray(env, input_buffer);
     p = getByteArray(env, p_buffer);
     g = getByteArray(env, g_buffer);
 
-    ret = (!input || !p || !g)
-        ? BAD_FUNC_ARG
-        : wc_DhParamsLoad(input, (word32)inSz, p, (word32*) &tmpPInOutSz,
-                                               g, (word32*) &tmpGInOutSz);
+    if (!input || !p || !g || !fipsCheckArraySz(env, input_buffer, inSz) ||
+        !fipsCheckArraySz(env, p_buffer, tmpPInOutSz) ||
+        !fipsCheckArraySz(env, g_buffer, tmpGInOutSz)) {
+        ret = BAD_FUNC_ARG;
+    }
+    else {
+        ret = wc_DhParamsLoad(input, (word32)inSz, p, &tmpPInOutSz32,
+            g, &tmpGInOutSz32);
+    }
+
+    tmpPInOutSz = (jlong)tmpPInOutSz32;
+    tmpGInOutSz = (jlong)tmpGInOutSz32;
 
     (*env)->SetLongArrayRegion(env, pInOutSz, 0, 1, &tmpPInOutSz);
     if ((*env)->ExceptionOccurred(env)) {
         releaseByteArray(env, input_buffer, input, 1);
-        releaseByteArray(env, p_buffer, p, 1);
-        releaseByteArray(env, g_buffer, g, 1);
+        releaseByteArray(env, p_buffer, p, ret < 0);
+        releaseByteArray(env, g_buffer, g, ret < 0);
         return BAD_FUNC_ARG;
     }
 
     (*env)->SetLongArrayRegion(env, gInOutSz, 0, 1, &tmpGInOutSz);
 
     LogStr("DhParamsLoad(input, inSz, p, &pInOutSz, g, &gInOutSz) = %d\n", ret);
-    LogStr("input[%u]: [%p]\n", (word32)inSz, input);
-    LogHex(input, 0, inSz);
-    LogStr("p[%u]: [%p]\n", (word32)tmpPInOutSz, p);
-    LogHex(p, 0, tmpPInOutSz);
-    LogStr("g[%u]: [%p]\n", (word32)tmpGInOutSz, g);
-    LogHex(g, 0, tmpGInOutSz);
+    if (ret >= 0) {
+        LogStr("input[%u]: [%p]\n", (word32)inSz, input);
+        LogHex(input, 0, inSz);
+        LogStr("p[%u]: [%p]\n", (word32)tmpPInOutSz, p);
+        LogHex(p, 0, tmpPInOutSz);
+        LogStr("g[%u]: [%p]\n", (word32)tmpGInOutSz, g);
+        LogHex(g, 0, tmpGInOutSz);
+    }
 
     releaseByteArray(env, input_buffer, input, 1);
-    releaseByteArray(env, p_buffer, p, 1);
-    releaseByteArray(env, g_buffer, g, 1);
+    releaseByteArray(env, p_buffer, p, ret < 0);
+    releaseByteArray(env, g_buffer, g, ret < 0);
 
 #endif
 
@@ -4171,6 +4720,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1ecc_1shared_1secret__
     ecc_key* pub  = NULL;
     byte* out = NULL;
     jlong tmpOutLen;
+    word32 tmpOutLen32;
 
     priv = (ecc_key*) getNativeStruct(env, priv_object);
     if ((!priv) || ((*env)->ExceptionOccurred(env))) {
@@ -4190,15 +4740,22 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1ecc_1shared_1secret__
     if ((*env)->ExceptionOccurred(env)) {
         return BAD_FUNC_ARG;
     }
+    if (!fipsCheckDirectSz(env, out_buffer, tmpOutLen)) {
+        return BAD_FUNC_ARG;
+    }
 
-    ret = wc_ecc_shared_secret(priv, pub, out, (word32*) &tmpOutLen);
+    tmpOutLen32 = (word32)tmpOutLen;
 
+    ret = wc_ecc_shared_secret(priv, pub, out, &tmpOutLen32);
+
+    tmpOutLen = (jlong)tmpOutLen32;
     (*env)->SetLongArrayRegion(env, outlen, 0, 1, &tmpOutLen);
 
     LogStr("ecc_shared_secret(priv=%p, pub=%p, out, outLen) = %d\n", priv, pub,
         ret);
-    LogStr("out[%u]: [%p]\n", (word32)tmpOutLen, out);
-    LogHex(out, 0, tmpOutLen);
+    if (ret >= 0) {
+        LogStr("out[%u]: [%p]\n", (word32)tmpOutLen, out);
+    }
 
 #endif
 
@@ -4216,7 +4773,10 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1ecc_1shared_1secret__
     ecc_key* priv = NULL;
     ecc_key* pub  = NULL;
     byte* out = NULL;
+    word32 outSz = 0;
+    jboolean outIsCopy = JNI_FALSE;
     jlong tmpOutLen;
+    word32 tmpOutLen32;
 
     priv = (ecc_key*) getNativeStruct(env, priv_object);
     if ((!priv) || ((*env)->ExceptionOccurred(env))) {
@@ -4231,25 +4791,33 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1ecc_1shared_1secret__
     LogStr("wc_ecc_shared_secret(priv=%p, pub=%p, out, outLen) = %d\n", priv,
         pub, ret);
 
-    out = getByteArray(env, out_buffer);
+    out = getByteArrayIsCopy(env, out_buffer, &outIsCopy);
+    outSz = getByteArrayLength(env, out_buffer);
     if (!out)
         ret = BAD_FUNC_ARG;
     else {
         (*env)->GetLongArrayRegion(env, outlen, 0, 1, &tmpOutLen);
         if ((*env)->ExceptionOccurred(env)) {
+            releaseByteArrayZeroize(env, out_buffer, out, outSz, outIsCopy, 1);
+            return BAD_FUNC_ARG;
+        }
+        if (!fipsCheckArraySz(env, out_buffer, tmpOutLen)) {
             releaseByteArray(env, out_buffer, out, 1);
             return BAD_FUNC_ARG;
         }
+        tmpOutLen32 = (word32)tmpOutLen;
 
-        ret = wc_ecc_shared_secret(priv, pub, out, (word32*) &tmpOutLen);
+        ret = wc_ecc_shared_secret(priv, pub, out, &tmpOutLen32);
 
+        tmpOutLen = (jlong)tmpOutLen32;
         (*env)->SetLongArrayRegion(env, outlen, 0, 1, &tmpOutLen);
 
-        LogStr("out[%u]: [%p]\n", (word32)tmpOutLen, out);
-        LogHex(out, 0, tmpOutLen);
+        if (ret >= 0) {
+            LogStr("out[%u]: [%p]\n", (word32)tmpOutLen, out);
+        }
     }
 
-    releaseByteArray(env, out_buffer, out, ret);
+    releaseByteArrayZeroize(env, out_buffer, out, outSz, outIsCopy, ret);
 
 #endif
 
@@ -4273,14 +4841,17 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1ecc_1import_1x963__Lj
     }
 
     in = getDirectBufferAddress(env, in_buffer);
-    if (!in)
+    if (!fipsCheckDirectSz(env, in_buffer, inLen)) {
         return BAD_FUNC_ARG;
+    }
 
     ret = wc_ecc_import_x963(in, (word32)inLen, key);
 
     LogStr("wc_ecc_import_x963(in, inLen, key=%p) = %d\n", key, ret);
-    LogStr("in[%u]: [%p]\n", (word32)inLen, in);
-    LogHex(in, 0, inLen);
+    if (ret >= 0) {
+        LogStr("in[%u]: [%p]\n", (word32)inLen, in);
+        LogHex(in, 0, inLen);
+    }
 
 #endif
 
@@ -4305,12 +4876,18 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1ecc_1import_1x963___3
 
     in = getByteArray(env, in_buffer);
 
-    ret = (!in) ? BAD_FUNC_ARG
-                : wc_ecc_import_x963(in, (word32)inLen, key);
+    if (!in || !fipsCheckArraySz(env, in_buffer, inLen)) {
+        ret = BAD_FUNC_ARG;
+    }
+    else {
+        ret = wc_ecc_import_x963(in, (word32)inLen, key);
+    }
 
     LogStr("wc_ecc_import_x963(in, inLen, key=%p) = %d\n", key, ret);
-    LogStr("in[%u]: [%p]\n", (word32)inLen, in);
-    LogHex(in, 0, inLen);
+    if (ret >= 0) {
+        LogStr("in[%u]: [%p]\n", (word32)inLen, in);
+        LogHex(in, 0, inLen);
+    }
 
     releaseByteArray(env, in_buffer, in, 1);
 
@@ -4330,6 +4907,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1ecc_1export_1x963__Lc
     ecc_key* key = NULL;
     byte* out = NULL;
     jlong tmpOutLen;
+    word32 tmpOutLen32;
 
     key = (ecc_key*) getNativeStruct(env, key_object);
     if ((!key) || ((*env)->ExceptionOccurred(env))) {
@@ -4344,14 +4922,22 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1ecc_1export_1x963__Lc
     if ((*env)->ExceptionOccurred(env)) {
         return BAD_FUNC_ARG;
     }
+    if (!fipsCheckDirectSz(env, out_buffer, tmpOutLen)) {
+        return BAD_FUNC_ARG;
+    }
 
-    ret = wc_ecc_export_x963(key, out, (word32*) &tmpOutLen);
+    tmpOutLen32 = (word32)tmpOutLen;
 
+    ret = wc_ecc_export_x963(key, out, &tmpOutLen32);
+
+    tmpOutLen = (jlong)tmpOutLen32;
     (*env)->SetLongArrayRegion(env, outLen, 0, 1, &tmpOutLen);
 
     LogStr("wc_ecc_export_x963(key=%p, out, outLen) = %d\n", key, ret);
-    LogStr("out[%u]: [%p]\n", (word32)tmpOutLen, out);
-    LogHex(out, 0, tmpOutLen);
+    if (ret >= 0) {
+        LogStr("out[%u]: [%p]\n", (word32)tmpOutLen, out);
+        LogHex(out, 0, tmpOutLen);
+    }
 
 #endif
 
@@ -4369,6 +4955,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1ecc_1export_1x963__Lc
     ecc_key* key = NULL;
     byte* out = NULL;
     jlong tmpOutLen;
+    word32 tmpOutLen32;
 
     key = (ecc_key*) getNativeStruct(env, key_object);
     if ((!key) || ((*env)->ExceptionOccurred(env))) {
@@ -4387,13 +4974,21 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Fips_wc_1ecc_1export_1x963__Lc
             releaseByteArray(env, out_buffer, out, 1);
             return BAD_FUNC_ARG;
         }
+        if (!fipsCheckArraySz(env, out_buffer, tmpOutLen)) {
+            releaseByteArray(env, out_buffer, out, 1);
+            return BAD_FUNC_ARG;
+        }
+        tmpOutLen32 = (word32)tmpOutLen;
 
-        ret = wc_ecc_export_x963(key, out, (word32*) &tmpOutLen);
+        ret = wc_ecc_export_x963(key, out, &tmpOutLen32);
 
+        tmpOutLen = (jlong)tmpOutLen32;
         (*env)->SetLongArrayRegion(env, outLen, 0, 1, &tmpOutLen);
 
-        LogStr("out[%u]: [%p]\n", (word32)tmpOutLen, out);
-        LogHex(out, 0, tmpOutLen);
+        if (ret >= 0) {
+            LogStr("out[%u]: [%p]\n", (word32)tmpOutLen, out);
+            LogHex(out, 0, tmpOutLen);
+        }
     }
 
 

@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -34,6 +34,7 @@ import org.junit.runners.Suite.SuiteClasses;
     WolfCryptMessageDigestSha384Test.class,
     WolfCryptMessageDigestSha512Test.class,
     WolfCryptMessageDigestSha3Test.class,
+    WolfCryptMessageDigestShakeTest.class,
     WolfCryptRandomTest.class,
     WolfCryptSecretKeyTest.class,
     WolfCryptSecretKeyFactoryTest.class,
@@ -42,12 +43,34 @@ import org.junit.runners.Suite.SuiteClasses;
     WolfCryptMacTest.class,
     WolfCryptCipherTest.class,
     WolfCryptCipherRSAOAEPTest.class,
+    WolfCryptCipherAesWrapTest.class,
     WolfCryptKeyAgreementTest.class,
     WolfCryptKeyGeneratorTest.class,
     WolfCryptKeyPairGeneratorTest.class,
     WolfCryptECKeyFactoryTest.class,
     WolfCryptDHKeyFactoryTest.class,
     WolfCryptRSAKeyFactoryTest.class,
+    WolfCryptMlDsaKeyTest.class,
+    WolfCryptMlDsaSignatureTest.class,
+    WolfCryptMlDsaKeyPairGeneratorTest.class,
+    WolfCryptMlDsaKeyFactoryTest.class,
+    WolfCryptMlDsaInteropTest.class,
+    WolfCryptEdDSAKeyTest.class,
+    WolfCryptEdDSASignatureTest.class,
+    WolfCryptEdDSAKeyPairGeneratorTest.class,
+    WolfCryptEdDSAKeyFactoryTest.class,
+    WolfCryptEdDSAInteropTest.class,
+    WolfCryptSlhDsaKeyTest.class,
+    WolfCryptSlhDsaSignatureTest.class,
+    WolfCryptSlhDsaKeyPairGeneratorTest.class,
+    WolfCryptSlhDsaKeyFactoryTest.class,
+    WolfCryptMlKemKeyPairGeneratorTest.class,
+    WolfCryptMlKemKeyFactoryTest.class,
+    WolfCryptMlKemKemTest.class,
+    WolfCryptXmssSignatureTest.class,
+    WolfCryptXmssKeyFactoryTest.class,
+    WolfCryptLmsSignatureTest.class,
+    WolfCryptLmsKeyFactoryTest.class,
     WolfCryptPKIXCertPathValidatorTest.class,
     WolfCryptPKIXCertPathBuilderTest.class,
     WolfCryptPKIXRevocationCheckerTest.class,

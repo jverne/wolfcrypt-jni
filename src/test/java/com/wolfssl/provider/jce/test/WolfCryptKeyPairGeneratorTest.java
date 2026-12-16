@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -37,6 +37,7 @@ import javax.crypto.interfaces.DHPublicKey;
 import javax.crypto.interfaces.DHPrivateKey;
 import javax.crypto.spec.DHParameterSpec;
 
+import java.io.Closeable;
 import java.security.Security;
 import java.security.Provider;
 import java.security.NoSuchProviderException;
@@ -45,6 +46,7 @@ import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.PublicKey;
 import java.security.PrivateKey;
+import java.security.Signature;
 import java.security.KeyFactory;
 import java.security.InvalidParameterException;
 import java.security.InvalidAlgorithmParameterException;
@@ -57,6 +59,7 @@ import java.security.spec.RSAPublicKeySpec;
 import java.security.spec.RSAPrivateCrtKeySpec;
 import java.security.spec.PSSParameterSpec;
 import java.security.spec.MGF1ParameterSpec;
+import java.security.interfaces.RSAPrivateCrtKey;
 import java.security.interfaces.RSAPrivateKey;
 import java.security.interfaces.RSAPublicKey;
 import java.security.interfaces.ECPublicKey;
@@ -64,8 +67,10 @@ import java.security.interfaces.ECPrivateKey;
 import java.security.spec.ECParameterSpec;
 
 import com.wolfssl.wolfcrypt.Rsa;
+import com.wolfssl.wolfcrypt.Dh;
 import com.wolfssl.wolfcrypt.Ecc;
 import com.wolfssl.wolfcrypt.Fips;
+import com.wolfssl.wolfcrypt.FeatureDetect;
 import com.wolfssl.wolfcrypt.test.Util;
 import com.wolfssl.wolfcrypt.WolfCryptException;
 import com.wolfssl.provider.jce.WolfCryptProvider;
@@ -153,42 +158,55 @@ public class WolfCryptKeyPairGeneratorTest {
         Provider p = Security.getProvider("wolfJCE");
         assertNotNull(p);
 
-        /* FIPS after 2425 doesn't allow 1024-bit RSA key gen */
-        if ((!Fips.enabled || Fips.fipsVersion < 5) &&
-            (Rsa.RSA_MIN_SIZE <= 1024)) {
-            testedRSAKeySizes.add(Integer.valueOf(1024));
-        }
-        if (Rsa.RSA_MIN_SIZE <= 2048) {
-            testedRSAKeySizes.add(Integer.valueOf(2048));
-        }
-        if (Rsa.RSA_MIN_SIZE <= 3072) {
-            testedRSAKeySizes.add(Integer.valueOf(3072));
-        }
-        if (Rsa.RSA_MIN_SIZE <= 4096) {
-            testedRSAKeySizes.add(Integer.valueOf(4096));
+        for (int size : new int[] { 1024, 2048, 3072, 4096 }) {
+            if (Rsa.keyGenSizeAllowed(size)) {
+                testedRSAKeySizes.add(Integer.valueOf(size));
+            }
         }
 
         /* build list of enabled curves and key sizes,
          * getCurveSizeFromName() will return 0 if curve not found */
-        String[] curves = null;
+        if (FeatureDetect.EccEnabled()) {
 
-        if (Fips.enabled && Fips.fipsVersion >= 5) {
-            curves = supportedCurvesFIPS1403;
-        } else {
-            curves = supportedCurves;
-        }
+            String[] curves = null;
 
-        for (int i = 0; i < curves.length; i++) {
+            if (Fips.enabled && Fips.fipsVersion >= 5) {
+                curves = supportedCurvesFIPS1403;
+            } else {
+                curves = supportedCurves;
+            }
 
-            int size = Ecc.getCurveSizeFromName(curves[i].toUpperCase());
+            for (int i = 0; i < curves.length; i++) {
 
-            if (size > 0) {
-                enabledCurves.add(curves[i]);
+                int size = Ecc.getCurveSizeFromName(curves[i].toUpperCase());
 
-                if (!enabledEccKeySizes.contains(Integer.valueOf(size))) {
-                    enabledEccKeySizes.add(Integer.valueOf(size));
+                if (size > 0) {
+                    /* Verify curve supports key generation. */
+                    try {
+                        KeyPairGenerator testKpg =
+                            KeyPairGenerator.getInstance("EC", "wolfJCE");
+                        ECGenParameterSpec testSpec =
+                             new ECGenParameterSpec(curves[i]);
+                        testKpg.initialize(testSpec);
+                        KeyPair testKp = testKpg.generateKeyPair();
+                        if (testKp == null) {
+                            continue;
+                        }
+                    } catch (Exception e) {
+                        /* Curve not usable for keygen, skip */
+                        continue;
+                    }
+
+                    enabledCurves.add(curves[i]);
+
+                    if (!enabledEccKeySizes.contains(Integer.valueOf(size))) {
+                        enabledEccKeySizes.add(Integer.valueOf(size));
+                    }
                 }
             }
+
+            assertFalse("ECC enabled but no usable curves found",
+                enabledCurves.isEmpty());
         }
     }
 
@@ -201,8 +219,11 @@ public class WolfCryptKeyPairGeneratorTest {
         assertNotNull(kpg);
         kpg = KeyPairGenerator.getInstance("RSA", "wolfJCE");
         assertNotNull(kpg);
-        kpg = KeyPairGenerator.getInstance("DH", "wolfJCE");
-        assertNotNull(kpg);
+        if (FeatureDetect.DhEnabled()) {
+            /* DH is only registered when compiled in native wolfSSL */
+            kpg = KeyPairGenerator.getInstance("DH", "wolfJCE");
+            assertNotNull(kpg);
+        }
         kpg = KeyPairGenerator.getInstance("RSASSA-PSS", "wolfJCE");
         assertNotNull(kpg);
 
@@ -237,8 +258,66 @@ public class WolfCryptKeyPairGeneratorTest {
                 rsaSpec = new RSAKeyGenParameterSpec(10,
                         BigInteger.valueOf(Rsa.getDefaultRsaExponent()));
                 kpg.initialize(rsaSpec);
+                fail("RSA key size 10 should be rejected");
             } catch (InvalidAlgorithmParameterException e) {}
         }
+    }
+
+    @Test
+    public void testKeyPairGeneratorRsaInitializeWithBadKeySize()
+        throws NoSuchProviderException, NoSuchAlgorithmException {
+
+        KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA", "wolfJCE");
+        BigInteger e = BigInteger.valueOf(Rsa.getDefaultRsaExponent());
+
+        /* Rejected sizes depend on native limits, MAX_VALUE never allowed */
+        assertFalse(Rsa.keyGenSizeAllowed(Integer.MAX_VALUE));
+        for (int size : new int[] { 10, 1024, 5000, Integer.MAX_VALUE }) {
+            if (Rsa.keyGenSizeAllowed(size)) {
+                continue;
+            }
+            try {
+                kpg.initialize(size);
+                fail("RSA key size " + size + " should be rejected");
+            } catch (InvalidParameterException ex) {
+                /* expected */
+            }
+            try {
+                kpg.initialize(new RSAKeyGenParameterSpec(size, e));
+                fail("RSA key size " + size + " should be rejected");
+            } catch (InvalidAlgorithmParameterException ex) {
+                /* expected */
+            }
+        }
+    }
+
+    @Test
+    public void testKeyPairGeneratorRsaInitializeWithBadExponent()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               InvalidAlgorithmParameterException {
+
+        Assume.assumeTrue(testedRSAKeySizes.size() > 0);
+        int size = testedRSAKeySizes.get(0);
+        long[] badExps = {
+            -1, 0, 1, 4, Rsa.RSA_MIN_EXPONENT - 2, Rsa.RSA_MIN_EXPONENT + 1
+        };
+
+        KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA", "wolfJCE");
+
+        for (long e : badExps) {
+            try {
+                kpg.initialize(new RSAKeyGenParameterSpec(size,
+                    BigInteger.valueOf(e)));
+                fail("RSA public exponent " + e + " should be rejected");
+            } catch (InvalidAlgorithmParameterException ex) {
+                /* expected */
+            }
+        }
+
+        /* Minimum exponent must be accepted by native key generation */
+        kpg.initialize(new RSAKeyGenParameterSpec(size,
+            BigInteger.valueOf(Rsa.RSA_MIN_EXPONENT)));
+        assertNotNull(kpg.generateKeyPair());
     }
 
     @Test
@@ -556,6 +635,11 @@ public class WolfCryptKeyPairGeneratorTest {
         throws NoSuchProviderException, NoSuchAlgorithmException,
                InvalidAlgorithmParameterException {
 
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
+
         int testDHKeySizes[] = { 512, 1024, 2048 };
 
         for (int i = 0; i < testDHKeySizes.length; i++) {
@@ -564,7 +648,7 @@ public class WolfCryptKeyPairGeneratorTest {
                 KeyPairGenerator.getInstance("DH", "wolfJCE");
 
             DHParameterSpec spec = new DHParameterSpec(
-                    new BigInteger(prime),
+                    new BigInteger(1, prime),
                     new BigInteger(base),
                     testDHKeySizes[i]);
 
@@ -576,9 +660,111 @@ public class WolfCryptKeyPairGeneratorTest {
     }
 
     @Test
+    public void testKeyPairGeneratorDhRejectsSmallPrimeSpec()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               InvalidAlgorithmParameterException {
+
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
+
+        KeyPairGenerator kpg = KeyPairGenerator.getInstance("DH", "wolfJCE");
+
+        /* 255-bit prime (Curve25519 field prime), below the 512-bit min,
+         * must be rejected before key generation */
+        DHParameterSpec weakSpec = new DHParameterSpec(
+            new BigInteger("7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF" +
+                "FFFFFFFFFFFFFFFFFFED", 16),
+            new BigInteger(base));
+
+        try {
+            kpg.initialize(weakSpec);
+            fail("initialize(DHParameterSpec) should reject a prime " +
+                 "below the native minimum");
+        } catch (InvalidAlgorithmParameterException e) {
+            /* expected */
+        }
+
+        /* Positive check: 2048-bit prime spec should be accepted */
+        DHParameterSpec goodSpec = new DHParameterSpec(
+            new BigInteger(1, prime), new BigInteger(base));
+        kpg.initialize(goodSpec);
+        assertNotNull(kpg.generateKeyPair());
+    }
+
+    @Test
+    public void testKeyPairGeneratorDhRejectsNonPositiveParams()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               InvalidAlgorithmParameterException {
+
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
+
+        BigInteger goodP = new BigInteger(1, prime);
+        BigInteger goodG = new BigInteger(base);
+
+        /* A negative p can still clear the minimum bit length check */
+        BigInteger[][] bad = new BigInteger[][] {
+            { goodP.negate(), goodG },
+            { goodP, goodG.negate() },
+            { BigInteger.ZERO, goodG },
+            { goodP, BigInteger.ZERO }
+        };
+
+        for (BigInteger[] pg : bad) {
+            KeyPairGenerator kpg =
+                KeyPairGenerator.getInstance("DH", "wolfJCE");
+            try {
+                kpg.initialize(new DHParameterSpec(pg[0], pg[1]));
+                fail("initialize() should reject non-positive DH params");
+            } catch (InvalidAlgorithmParameterException e) {
+                /* expected */
+            }
+        }
+    }
+
+    @Test
+    public void testKeyPairGeneratorDhRejectedSpecLeavesStateIntact()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               InvalidAlgorithmParameterException {
+
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
+
+        KeyPairGenerator kpg = KeyPairGenerator.getInstance("DH", "wolfJCE");
+        kpg.initialize(2048);
+
+        DHParameterSpec weakSpec = new DHParameterSpec(
+            BigInteger.ONE.shiftLeft(255).setBit(0), new BigInteger(base));
+
+        try {
+            kpg.initialize(weakSpec);
+            fail("initialize(DHParameterSpec) should reject a prime " +
+                 "below the native minimum");
+        } catch (InvalidAlgorithmParameterException e) {
+            /* expected */
+        }
+
+        /* The rejected spec must not have replaced the 2048-bit params */
+        DHPrivateKey priv = (DHPrivateKey)kpg.generateKeyPair().getPrivate();
+        assertTrue("Rejected spec must not weaken generator state",
+            priv.getParams().getP().bitLength() >= Dh.DH_MIN_SIZE);
+    }
+
+    @Test
     public void testKeyPairGeneratorDhInitWithKeySize()
         throws NoSuchProviderException, NoSuchAlgorithmException,
                InvalidAlgorithmParameterException {
+
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
 
         /* Test that DH KeyPairGenerator supports initialize(int) with
          * FFDHE standard key sizes (2048, 3072, 4096, 6144, 8192) */
@@ -636,11 +822,16 @@ public class WolfCryptKeyPairGeneratorTest {
         throws NoSuchProviderException, NoSuchAlgorithmException,
                InvalidAlgorithmParameterException {
 
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
+
         KeyPairGenerator kpg =
             KeyPairGenerator.getInstance("DH", "wolfJCE");
 
         DHParameterSpec spec = new DHParameterSpec(
-                new BigInteger(prime), new BigInteger(base), 512);
+                new BigInteger(1, prime), new BigInteger(base), 512);
 
         kpg.initialize(spec);
         kpg.initialize(spec);
@@ -651,11 +842,16 @@ public class WolfCryptKeyPairGeneratorTest {
         throws NoSuchProviderException, NoSuchAlgorithmException,
                InvalidAlgorithmParameterException {
 
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
+
         KeyPairGenerator kpg =
             KeyPairGenerator.getInstance("DH", "wolfJCE");
 
         DHParameterSpec spec = new DHParameterSpec(
-                new BigInteger(prime), new BigInteger(base), 512);
+                new BigInteger(1, prime), new BigInteger(base), 512);
 
         kpg.initialize(spec);
 
@@ -669,6 +865,11 @@ public class WolfCryptKeyPairGeneratorTest {
     @Test
     public void testKeyPairGeneratorDhDefaultKeySize()
         throws NoSuchProviderException, NoSuchAlgorithmException {
+
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
 
         /* Test that DH KeyPairGenerator works with default parameters
          * without explicit initialization. This matches SunJCE behavior. */
@@ -1174,7 +1375,9 @@ public class WolfCryptKeyPairGeneratorTest {
 
                 if (wce != null) {
                     String msg = wce.getMessage();
-                    if (msg != null && msg.contains("Bad function argument")) {
+                    if (msg != null &&
+                        (msg.contains("Bad function argument") ||
+                         msg.contains("Key size error"))) {
                         /* Expected for non-FIPS-approved curves */
                         continue;
                     }
@@ -1284,6 +1487,262 @@ public class WolfCryptKeyPairGeneratorTest {
                 ECPublicKey ecPub1 = (ECPublicKey) kp1.getPublic();
                 ECPublicKey ecPub2 = (ECPublicKey) kp2.getPublic();
             }
+        }
+    }
+
+    /*
+     * Tests for the case where a foreign Provider sits above wolfJCE in the
+     * Provider list and returns degraded keys for "RSA"/"EC"/"DH" lookups.
+     * wolfJCE KeyPairGenerator must not fall through to that Provider.
+     * See MockNonCrtProvider for details.
+     */
+
+    /* RSA KeyPairGenerator should produce an RSAPrivateCrtKey, and a
+     * SHA256withRSA sign/verify roundtrip on that key should succeed, even with
+     * a degraded RSA KeyFactory installed at higher priority than wolfJCE */
+    @Test
+    public void testKeyPairGeneratorRsaWhenMockRsaProviderIsHighest()
+        throws Exception {
+
+        Assume.assumeTrue("RSA min size > 2048", Rsa.RSA_MIN_SIZE <= 2048);
+
+        Closeable scope = MockNonCrtProvider.install();
+        try {
+            KeyPairGenerator kpg =
+                KeyPairGenerator.getInstance("RSA", "wolfJCE");
+            kpg.initialize(new RSAKeyGenParameterSpec(2048,
+                BigInteger.valueOf(Rsa.getDefaultRsaExponent())));
+
+            KeyPair kp = kpg.generateKeyPair();
+            assertNotNull(kp);
+
+            assertTrue("Generated RSA priv key must be RSAPrivateCrtKey got: " +
+                kp.getPrivate().getClass().getName(),
+                kp.getPrivate() instanceof RSAPrivateCrtKey);
+
+            /* WolfCryptSignature.engineInitSign rejects non-CRT inputs, so
+             * a key fabricated by the mock would fail here. */
+            Signature signer =
+                Signature.getInstance("SHA256withRSA", "wolfJCE");
+            signer.initSign(kp.getPrivate());
+            signer.update("hello".getBytes());
+            byte[] sig = signer.sign();
+            assertNotNull(sig);
+
+            Signature verifier =
+                Signature.getInstance("SHA256withRSA", "wolfJCE");
+            verifier.initVerify(kp.getPublic());
+            verifier.update("hello".getBytes());
+            assertTrue("Signature verify should succeed",
+                verifier.verify(sig));
+        } finally {
+            scope.close();
+        }
+    }
+
+    /* RSASSA-PSS KeyPairGenerator should produce an RSAPrivateCrtKey, and an
+     * RSASSA-PSS sign/verify roundtrip on that key should succeed, even with a
+     * degraded RSA KeyFactory installed at higher priority than wolfJCE. */
+    @Test
+    public void testKeyPairGeneratorRsaPssWhenMockRsaProviderIsHighest()
+        throws Exception {
+
+        Assume.assumeTrue("RSA min size > 2048", Rsa.RSA_MIN_SIZE <= 2048);
+        Assume.assumeTrue("RSA-PSS not available",
+            Security.getProvider("wolfJCE")
+                .getService("Signature", "RSASSA-PSS") != null);
+
+        Closeable scope = MockNonCrtProvider.install();
+        try {
+            KeyPairGenerator kpg =
+                KeyPairGenerator.getInstance("RSASSA-PSS", "wolfJCE");
+            kpg.initialize(new RSAKeyGenParameterSpec(2048,
+                BigInteger.valueOf(Rsa.getDefaultRsaExponent())));
+
+            KeyPair kp = kpg.generateKeyPair();
+            assertNotNull(kp);
+
+            assertTrue("Generated RSASSA-PSS private key must be " +
+                "RSAPrivateCrtKey",
+                kp.getPrivate() instanceof RSAPrivateCrtKey);
+
+            PSSParameterSpec pssSpec = new PSSParameterSpec(
+                "SHA-256", "MGF1", MGF1ParameterSpec.SHA256, 32, 1);
+
+            Signature signer =
+                Signature.getInstance("RSASSA-PSS", "wolfJCE");
+            signer.setParameter(pssSpec);
+            signer.initSign(kp.getPrivate());
+            signer.update("pss-hello".getBytes());
+            byte[] sig = signer.sign();
+            assertNotNull(sig);
+
+            Signature verifier =
+                Signature.getInstance("RSASSA-PSS", "wolfJCE");
+            verifier.setParameter(pssSpec);
+            verifier.initVerify(kp.getPublic());
+            verifier.update("pss-hello".getBytes());
+            assertTrue(verifier.verify(sig));
+        } finally {
+            scope.close();
+        }
+    }
+
+    /* Generated RSA public key should expose a non-null X.509
+     * SubjectPublicKeyInfo encoding via getEncoded(), even with a degraded
+     * RSA KeyFactory installed at higher priority than wolfJCE. */
+    @Test
+    public void testKeyPairGeneratorRsaPublicEncodingWhenMockRsaIsHighest()
+        throws Exception {
+
+        Assume.assumeTrue("RSA min size > 2048", Rsa.RSA_MIN_SIZE <= 2048);
+
+        Closeable scope = MockNonCrtProvider.install();
+        try {
+            KeyPairGenerator kpg =
+                KeyPairGenerator.getInstance("RSA", "wolfJCE");
+            kpg.initialize(new RSAKeyGenParameterSpec(2048,
+                BigInteger.valueOf(Rsa.getDefaultRsaExponent())));
+
+            KeyPair kp = kpg.generateKeyPair();
+            assertTrue("Generated RSA public key must be RSAPublicKey",
+                kp.getPublic() instanceof RSAPublicKey);
+
+            /* getEncoded() must produce X.509 SubjectPublicKeyInfo bytes.
+             * The mock returns null encoding, so a fall-through fails. */
+            byte[] enc = kp.getPublic().getEncoded();
+            assertNotNull("Public key encoding must be non-null", enc);
+            assertTrue("Public key encoding too small: " + enc.length,
+                enc.length > 64);
+        } finally {
+            scope.close();
+        }
+    }
+
+    /* EC KeyPairGenerator should produce an ECPrivateKey with valid params,
+     * and a SHA256withECDSA sign/verify roundtrip on that key should succeed,
+     * even with degraded EC KeyFactory at higher priority than wolfJCE. */
+    @Test
+    public void testKeyPairGeneratorEcWhenMockEcProviderIsHighest()
+        throws Exception {
+
+        Assume.assumeTrue("ECC not enabled", FeatureDetect.EccEnabled());
+
+        Closeable scope = MockNonCrtProvider.install();
+        try {
+            KeyPairGenerator kpg =
+                KeyPairGenerator.getInstance("EC", "wolfJCE");
+            kpg.initialize(new ECGenParameterSpec("secp256r1"));
+
+            KeyPair kp = kpg.generateKeyPair();
+            assertNotNull(kp);
+
+            assertTrue("EC private key must be ECPrivateKey",
+                kp.getPrivate() instanceof ECPrivateKey);
+            assertTrue("EC public key must be ECPublicKey",
+                kp.getPublic() instanceof ECPublicKey);
+
+            ECPrivateKey ecPriv = (ECPrivateKey) kp.getPrivate();
+            assertNotNull("EC private key params must be present",
+                ecPriv.getParams());
+            assertTrue("EC private key value must be positive",
+                ecPriv.getS().signum() > 0);
+
+            Signature signer =
+                Signature.getInstance("SHA256withECDSA", "wolfJCE");
+            signer.initSign(kp.getPrivate());
+            signer.update("ec-hello".getBytes());
+            byte[] sig = signer.sign();
+            assertNotNull(sig);
+
+            Signature verifier =
+                Signature.getInstance("SHA256withECDSA", "wolfJCE");
+            verifier.initVerify(kp.getPublic());
+            verifier.update("ec-hello".getBytes());
+            assertTrue(verifier.verify(sig));
+        } finally {
+            scope.close();
+        }
+    }
+
+    /* DH KeyPairGenerator should produce DHPrivateKey/DHPublicKey objects
+     * with positive private/public values and parameters matching the input
+     * DHParameterSpec, even with a degraded DH KeyFactory installed at
+     * higher priority than wolfJCE. */
+    @Test
+    public void testKeyPairGeneratorDhWhenMockDhProviderIsHighest()
+        throws Exception {
+
+        Assume.assumeTrue("DH not enabled", FeatureDetect.DhEnabled());
+
+        BigInteger pVal = new BigInteger(1, prime);
+        BigInteger gVal = new BigInteger(1, base);
+        DHParameterSpec dhSpec = new DHParameterSpec(pVal, gVal);
+
+        Closeable scope = MockNonCrtProvider.install();
+        try {
+            KeyPairGenerator kpg =
+                KeyPairGenerator.getInstance("DH", "wolfJCE");
+            kpg.initialize(dhSpec);
+
+            KeyPair kp = kpg.generateKeyPair();
+            assertNotNull(kp);
+
+            assertTrue("DH private key must be DHPrivateKey",
+                kp.getPrivate() instanceof DHPrivateKey);
+            assertTrue("DH public key must be DHPublicKey",
+                kp.getPublic() instanceof DHPublicKey);
+
+            DHPrivateKey dhPriv = (DHPrivateKey) kp.getPrivate();
+            DHPublicKey dhPub = (DHPublicKey) kp.getPublic();
+            assertTrue("DH private value must be positive",
+                dhPriv.getX().signum() > 0);
+            assertTrue("DH public value must be positive",
+                dhPub.getY().signum() > 0);
+            assertEquals("DH private p must match input", pVal,
+                dhPriv.getParams().getP());
+            assertEquals("DH private g must match input", gVal,
+                dhPriv.getParams().getG());
+        } finally {
+            scope.close();
+        }
+    }
+
+    /**
+     * Every registered PQC KeyPairGenerator service must be able to generate
+     * a key pair. Native wolfSSL can be built with a subset of ML-DSA levels
+     * or SLH-DSA parameter sets, in which case the provider must not register
+     * services for the missing sets, and getInstance() throws
+     * NoSuchAlgorithmException instead of key generation failing at runtime.
+     */
+    @Test
+    public void testPQCParamSetRegistrationMatchesNative()
+        throws Exception {
+
+        String[] algos = {
+            "ML-DSA", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87",
+            "SLH-DSA",
+            "SLH-DSA-SHA2-128s",  "SLH-DSA-SHA2-128f",
+            "SLH-DSA-SHA2-192s",  "SLH-DSA-SHA2-192f",
+            "SLH-DSA-SHA2-256s",  "SLH-DSA-SHA2-256f",
+            "SLH-DSA-SHAKE-128s", "SLH-DSA-SHAKE-128f",
+            "SLH-DSA-SHAKE-192s", "SLH-DSA-SHAKE-192f",
+            "SLH-DSA-SHAKE-256s", "SLH-DSA-SHAKE-256f"
+        };
+
+        for (String algo : algos) {
+            KeyPairGenerator kpg = null;
+
+            try {
+                kpg = KeyPairGenerator.getInstance(algo, "wolfJCE");
+            } catch (NoSuchAlgorithmException e) {
+                /* Not registered, param set not compiled into native wolfSSL */
+                continue;
+            }
+
+            assertNotNull("Registered KeyPairGenerator " + algo +
+                " must be able to generate a key pair",
+                kpg.generateKeyPair());
         }
     }
 }

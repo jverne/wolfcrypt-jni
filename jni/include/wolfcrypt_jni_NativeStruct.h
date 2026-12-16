@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -36,8 +36,16 @@ word32 getDirectBufferLimit(JNIEnv* env, jobject buffer);
 void setDirectBufferLimit(JNIEnv* env, jobject buffer, jint limit);
 
 byte* getByteArray(JNIEnv* env, jbyteArray array);
-void releaseByteArray(JNIEnv* env, jbyteArray array, byte* elements, jint abort);
+byte* getByteArrayIsCopy(JNIEnv* env, jbyteArray array, jboolean* isCopy);
+void zeroizeByteArrayCopy(byte* buf, word32 sz, jboolean isCopy);
+void releaseByteArrayZeroize(JNIEnv* env, jbyteArray array, byte* elements,
+    word32 sz, jboolean isCopy, jint abort);
+void releaseByteArray(JNIEnv* env, jbyteArray array, byte* elements,
+    jint abort);
 word32 getByteArrayLength(JNIEnv* env, jbyteArray array);
+byte* getSecretByteArray(JNIEnv* env, jbyteArray array, jboolean* isCopy);
+void releaseSecretByteArray(JNIEnv* env, jbyteArray array, byte* elements,
+    word32 len, jboolean isCopy);
 void initializeNativeStruct(JNIEnv* env, jobject obj);
 
 #ifdef __cplusplus

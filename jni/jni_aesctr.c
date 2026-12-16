@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -40,6 +40,7 @@ JNIEXPORT jlong JNICALL Java_com_wolfssl_wolfcrypt_AesCtr_mallocNativeStruct_1in
 {
 #if !defined(NO_AES) && defined(WOLFSSL_AES_COUNTER)
     Aes* aes = NULL;
+    int ret = 0;
 
     aes = (Aes*)XMALLOC(sizeof(Aes), NULL, DYNAMIC_TYPE_TMP_BUFFER);
     if (aes == NULL) {
@@ -47,6 +48,12 @@ JNIEXPORT jlong JNICALL Java_com_wolfssl_wolfcrypt_AesCtr_mallocNativeStruct_1in
     }
     else {
         XMEMSET(aes, 0, sizeof(Aes));
+        ret = wc_AesInit(aes, NULL, INVALID_DEVID);
+        if (ret != 0) {
+            XFREE(aes, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+            aes = NULL;
+            throwWolfCryptExceptionFromError(env, ret);
+        }
     }
 
     LogStr("new AesCtr() = %p\n", aes);
@@ -60,6 +67,27 @@ JNIEXPORT jlong JNICALL Java_com_wolfssl_wolfcrypt_AesCtr_mallocNativeStruct_1in
 #endif
 }
 
+JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_AesCtr_wc_1AesFree
+  (JNIEnv* env, jobject this)
+{
+#if !defined(NO_AES) && defined(WOLFSSL_AES_COUNTER)
+    Aes* aes = NULL;
+
+    aes = (Aes*) getNativeStruct(env, this);
+    if ((*env)->ExceptionOccurred(env)) {
+        /* getNativeStruct may throw exception, if so stop and return */
+        return;
+    }
+
+    wc_AesFree(aes);
+
+    LogStr("wc_AesFree(aes=%p)\n", aes);
+#else
+    (void)this;
+    throwNotCompiledInException(env);
+#endif
+}
+
 JNIEXPORT void JNICALL
 Java_com_wolfssl_wolfcrypt_AesCtr_native_1set_1key_1internal(
     JNIEnv* env, jobject this, jbyteArray key_object, jbyteArray iv_object)
@@ -70,6 +98,8 @@ Java_com_wolfssl_wolfcrypt_AesCtr_native_1set_1key_1internal(
     byte* key = NULL;
     byte* iv  = NULL;
     word32 keySz = 0;
+    word32 ivSz = 0;
+    jboolean keyIsCopy = JNI_FALSE;
 
     aes = (Aes*) getNativeStruct(env, this);
     if ((*env)->ExceptionOccurred(env)) {
@@ -77,11 +107,13 @@ Java_com_wolfssl_wolfcrypt_AesCtr_native_1set_1key_1internal(
         return;
     }
 
-    key = getByteArray(env, key_object);
+    key = getByteArrayIsCopy(env, key_object, &keyIsCopy);
     iv  = getByteArray(env, iv_object);
     keySz = getByteArrayLength(env, key_object);
+    ivSz = getByteArrayLength(env, iv_object);
 
-    if (aes == NULL || key == NULL || iv == NULL) {
+    /* wc_AesSetKey reads AES_BLOCK_SIZE IV bytes, reject a short array */
+    if (aes == NULL || key == NULL || iv == NULL || ivSz != AES_BLOCK_SIZE) {
         ret = BAD_FUNC_ARG;
     }
 
@@ -96,7 +128,7 @@ Java_com_wolfssl_wolfcrypt_AesCtr_native_1set_1key_1internal(
     LogStr("wc_AesSetKeyDirect(aes=%p, key=%p, iv=%p) = %d\n",
         aes, key, iv, ret);
 
-    releaseByteArray(env, key_object, key, JNI_ABORT);
+    releaseByteArrayZeroize(env, key_object, key, keySz, keyIsCopy, JNI_ABORT);
     releaseByteArray(env, iv_object, iv, JNI_ABORT);
 #else
     throwNotCompiledInException(env);
@@ -146,11 +178,6 @@ Java_com_wolfssl_wolfcrypt_AesCtr_native_1update_1internal___3BII_3BI(
         LogStr("wc_AesCtrEncrypt(aes=%p, out, in, inSz) = %d\n", aes, ret);
     }
 
-    LogStr("input[%u]: [%p]\n", (word32)length, input + offset);
-    LogHex((byte*) input, offset, length);
-    LogStr("output[%u]: [%p]\n", (word32)length, output + outputOffset);
-    LogHex((byte*) output, outputOffset, length);
-
     releaseByteArray(env, input_object, input, JNI_ABORT);
     releaseByteArray(env, output_object, output, ret);
 
@@ -193,7 +220,7 @@ Java_com_wolfssl_wolfcrypt_AesCtr_native_1update_1internal__Ljava_nio_ByteBuffer
     if (aes == NULL || input == NULL || output == NULL) {
         ret = BAD_FUNC_ARG;
     }
-    else if (offset < 0 || length < 0) {
+    else if (offset < 0 || length < 0 || outputOffset < 0) {
         ret = BAD_FUNC_ARG;
     }
     else if (((jlong)offset + (jlong)length) >
@@ -205,7 +232,8 @@ Java_com_wolfssl_wolfcrypt_AesCtr_native_1update_1internal__Ljava_nio_ByteBuffer
         ret = BUFFER_E; /* buffer overflow check */
     }
     else {
-        ret = wc_AesCtrEncrypt(aes, output, input + offset, length);
+        ret = wc_AesCtrEncrypt(aes, output + outputOffset,
+                               input + offset, length);
         LogStr("wc_AesCtrEncrypt(aes=%p, out, in, inSz) = %d\n", aes, ret);
     }
 
@@ -216,11 +244,6 @@ Java_com_wolfssl_wolfcrypt_AesCtr_native_1update_1internal__Ljava_nio_ByteBuffer
     else {
         ret = length;
     }
-
-    LogStr("input[%u]: [%p]\n", (word32)length, input + offset);
-    LogHex((byte*) input, offset, length);
-    LogStr("output[%u]: [%p]\n", (word32)length, output);
-    LogHex((byte*) output, 0, length);
 #else
     throwNotCompiledInException(env);
 #endif

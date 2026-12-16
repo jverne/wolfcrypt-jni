@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -209,7 +209,7 @@ public class WolfCryptECKeyFactory extends KeyFactorySpi {
     }
 
     /**
-     * Private helper method for generating ECPrivateKey from
+     * Private helper method for generating an ECPrivateKey from a
      * PKCS8EncodedKeySpec.
      *
      * @param keySpec the PKCS8EncodedKeySpec containing the private key
@@ -222,25 +222,41 @@ public class WolfCryptECKeyFactory extends KeyFactorySpi {
         throws InvalidKeySpecException {
 
         byte[] pkcs8Der = null;
+
+        if (keySpec == null) {
+            throw new InvalidKeySpecException(
+                "PKCS8EncodedKeySpec cannot be null");
+        }
+
+        /* Get DER-encoded PKCS#8 data from spec */
+        pkcs8Der = keySpec.getEncoded();
+        if (pkcs8Der == null) {
+            throw new InvalidKeySpecException(
+                "PKCS8EncodedKeySpec contains null encoded key");
+        }
+
+        return generatePrivateFromPKCS8Der(pkcs8Der);
+    }
+
+    /**
+     * Helper for generating ECPrivateKey from PKCS#8 DER.
+     *
+     * @param pkcs8Der PKCS#8 DER private key, zeroized before return
+     *
+     * @return the generated ECPrivateKey
+     *
+     * @throws InvalidKeySpecException if the DER is not a valid EC key
+     */
+    private PrivateKey generatePrivateFromPKCS8Der(byte[] pkcs8Der)
+        throws InvalidKeySpecException {
+
         byte[] privDer = null;
         Ecc ecc = null;
 
         try {
-            if (keySpec == null) {
-                throw new InvalidKeySpecException(
-                    "PKCS8EncodedKeySpec cannot be null");
-            }
-
-            /* Get DER-encoded PKCS#8 data from spec */
-            pkcs8Der = keySpec.getEncoded();
-            if (pkcs8Der == null) {
-                throw new InvalidKeySpecException(
-                    "PKCS8EncodedKeySpec contains null encoded key");
-            }
-
             log("decoding PKCS8 private key, length: " + pkcs8Der.length);
 
-            /* Read into Ecc object, validates PKCS#8 structure via wolfCrypt */
+            /* Read into Ecc, validates PKCS#8 structure */
             ecc = new Ecc();
             ecc.privateKeyDecode(pkcs8Der);
 
@@ -263,6 +279,7 @@ public class WolfCryptECKeyFactory extends KeyFactorySpi {
             if (ecc != null) {
                 ecc.releaseNativeStruct();
             }
+            Arrays.fill(pkcs8Der, (byte)0);
             if (privDer != null) {
                 Arrays.fill(privDer, (byte)0);
             }
@@ -584,9 +601,12 @@ public class WolfCryptECKeyFactory extends KeyFactorySpi {
             y = validateAndConvertBigIntegerToBytes(
                 keySpec.getW().getAffineY(), "Y coordinate", curveName);
 
-            /* Import public key {x, y} into Ecc object */
+            /* Import public key {x, y} into Ecc object. Raw import only
+             * validates the point when native wolfSSL is built with
+             * WOLFSSL_VALIDATE_ECC_IMPORT, so check it explicitly. */
             ecc = new Ecc();
             ecc.importPublicRaw(x, y, curveName);
+            ecc.checkKey();
 
             /* Export as DER encoded format */
             derData = ecc.publicKeyEncode();
@@ -653,7 +673,10 @@ public class WolfCryptECKeyFactory extends KeyFactorySpi {
                     throw new InvalidKeySpecException(
                         "ECPrivateKey.getEncoded() returned null");
                 }
-                return (T) new PKCS8EncodedKeySpec(encoded);
+                T pkcs8EncKS = (T) new PKCS8EncodedKeySpec(encoded);
+                Arrays.fill(encoded, (byte)0);
+
+                return pkcs8EncKS;
             }
             else if (keySpec.isAssignableFrom(ECPrivateKeySpec.class)) {
                 /* Extract private value and params directly from key */
@@ -747,8 +770,7 @@ public class WolfCryptECKeyFactory extends KeyFactorySpi {
                     "ECPrivateKey.getEncoded() returned null");
             }
 
-            PKCS8EncodedKeySpec keySpec = new PKCS8EncodedKeySpec(encoded);
-            return engineGeneratePrivate(keySpec);
+            return generatePrivateFromPKCS8Der(encoded);
 
         } catch (InvalidKeySpecException e) {
             throw new InvalidKeyException(

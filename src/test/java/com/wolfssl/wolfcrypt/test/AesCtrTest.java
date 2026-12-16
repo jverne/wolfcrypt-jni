@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -125,6 +125,21 @@ public class AesCtrTest {
             /* test must throw */
         }
 
+        /* wc_AesSetKey reads AES block size iv bytes, reject a short iv */
+        try {
+            aesCtr.setKey(KEY_128, new byte[1]);
+            fail("undersized iv should be rejected.");
+        } catch (WolfCryptException e) {
+            /* test must throw */
+        }
+
+        try {
+            aesCtr.setKey(KEY_128, new byte[AesCtr.BLOCK_SIZE + 1]);
+            fail("oversized iv should be rejected.");
+        } catch (WolfCryptException e) {
+            /* test must throw */
+        }
+
         aesCtr.setKey(KEY_128, IV_128);
         aesCtr.releaseNativeStruct();
 
@@ -190,6 +205,20 @@ public class AesCtrTest {
         assertArrayEquals("AES-128-CTR decryption failed",
                          PLAINTEXT, decrypted);
 
+        aesCtr.releaseNativeStruct();
+    }
+
+    @Test
+    public void reuseAfterReleaseTest() {
+        AesCtr aesCtr = new AesCtr();
+
+        aesCtr.setKey(KEY_128, IV_128);
+        assertArrayEquals(CIPHERTEXT_128, aesCtr.update(PLAINTEXT));
+        aesCtr.releaseNativeStruct();
+
+        /* setKey() re-initializes the released object */
+        aesCtr.setKey(KEY_128, IV_128);
+        assertArrayEquals(CIPHERTEXT_128, aesCtr.update(PLAINTEXT));
         aesCtr.releaseNativeStruct();
     }
 

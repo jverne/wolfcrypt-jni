@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -40,6 +40,7 @@ JNIEXPORT jlong JNICALL Java_com_wolfssl_wolfcrypt_Des3_mallocNativeStruct(
 {
 #ifndef NO_DES3
     Des3* des = NULL;
+    int ret = 0;
 
     des = (Des3*) XMALLOC(sizeof(Des3), NULL, DYNAMIC_TYPE_TMP_BUFFER);
     if (des == NULL) {
@@ -47,6 +48,12 @@ JNIEXPORT jlong JNICALL Java_com_wolfssl_wolfcrypt_Des3_mallocNativeStruct(
     }
     else {
         XMEMSET(des, 0, sizeof(Des3));
+        ret = wc_Des3Init(des, NULL, INVALID_DEVID);
+        if (ret != 0) {
+            XFREE(des, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+            des = NULL;
+            throwWolfCryptExceptionFromError(env, ret);
+        }
     }
 
     LogStr("new Des3() = %p\n", des);
@@ -56,6 +63,27 @@ JNIEXPORT jlong JNICALL Java_com_wolfssl_wolfcrypt_Des3_mallocNativeStruct(
     throwNotCompiledInException(env);
 
     return (jlong)0;
+#endif
+}
+
+JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Des3_wc_1Des3Free
+  (JNIEnv* env, jobject this)
+{
+#ifndef NO_DES3
+    Des3* des3 = NULL;
+
+    des3 = (Des3*) getNativeStruct(env, this);
+    if ((*env)->ExceptionOccurred(env)) {
+        /* getNativeStruct may throw exception, if so stop and return */
+        return;
+    }
+
+    wc_Des3Free(des3);
+
+    LogStr("wc_Des3Free(des3=%p)\n", des3);
+#else
+    (void)this;
+    throwNotCompiledInException(env);
 #endif
 }
 
@@ -69,6 +97,9 @@ Java_com_wolfssl_wolfcrypt_Des3_native_1set_1key_1internal(
     Des3* des = NULL;
     byte* key = NULL;
     byte* iv  = NULL;
+    word32 keySz = 0;
+    word32 ivSz = 0;
+    jboolean keyIsCopy = JNI_FALSE;
 
     des = (Des3*) getNativeStruct(env, this);
     if ((*env)->ExceptionOccurred(env)) {
@@ -76,18 +107,25 @@ Java_com_wolfssl_wolfcrypt_Des3_native_1set_1key_1internal(
         return;
     }
 
-    key = getByteArray(env, key_object);
+    key = getByteArrayIsCopy(env, key_object, &keyIsCopy);
+    keySz = getByteArrayLength(env, key_object);
     iv  = getByteArray(env, iv_object);
+    ivSz = getByteArrayLength(env, iv_object);
 
-    ret = (!des || !key) /* iv is optional */
-        ? BAD_FUNC_ARG
-        : wc_Des3_SetKey(des, key, iv, opmode);
+    if (!des || !key || keySz != DES3_KEY_SIZE ||
+        (iv != NULL && ivSz != DES_BLOCK_SIZE)) {
+        ret = BAD_FUNC_ARG;
+    }
+    else {
+        ret = wc_Des3_SetKey(des, key, iv, opmode);
+    }
 
     if (ret != 0)
         throwWolfCryptExceptionFromError(env, ret);
 
     LogStr("wc_Des3SetKey(Des3=%p, key, iv, opmode) = %d\n", des, ret);
 
+    zeroizeByteArrayCopy(key, keySz, keyIsCopy);
     releaseByteArray(env, key_object, key, JNI_ABORT);
     releaseByteArray(env, iv_object, iv, JNI_ABORT);
 #else
@@ -140,11 +178,6 @@ Java_com_wolfssl_wolfcrypt_Des3_native_1update_1internal__I_3BII_3BI(
         LogStr("wc_Des3CbcDecrypt(des=%p, out, in, inSz) = %d\n", des, ret);
     }
 
-    LogStr("input[%u]: [%p]\n", (word32)length, input + offset);
-    LogHex((byte*) input, offset, length);
-    LogStr("output[%u]: [%p]\n", (word32)length, output + outputOffset);
-    LogHex((byte*) output, outputOffset, length);
-
     releaseByteArray(env, input_object, input, JNI_ABORT);
     releaseByteArray(env, output_object, output, ret);
 
@@ -187,7 +220,7 @@ Java_com_wolfssl_wolfcrypt_Des3_native_1update_1internal__ILjava_nio_ByteBuffer_
     if (!des || !input || !output) {
         ret = BAD_FUNC_ARG; /* NULL sanitizers */
     }
-    else if (offset < 0 || length < 0) {
+    else if (offset < 0 || length < 0 || outputOffset < 0) {
         ret = BAD_FUNC_ARG; /* signed sanizizers */
     }
     else if (((jlong)offset + (jlong)length) >
@@ -199,11 +232,13 @@ Java_com_wolfssl_wolfcrypt_Des3_native_1update_1internal__ILjava_nio_ByteBuffer_
         ret = BUFFER_E; /* buffer overflow check */
     }
     else if (opmode == DES_ENCRYPTION) {
-        ret = wc_Des3_CbcEncrypt(des, output, input + offset, length);
+        ret = wc_Des3_CbcEncrypt(des, output + outputOffset,
+                                 input + offset, length);
         LogStr("wc_Des3CbcEncrypt(des=%p, out, in, inSz) = %d\n", des, ret);
     }
     else {
-        ret = wc_Des3_CbcDecrypt(des, output, input + offset, length);
+        ret = wc_Des3_CbcDecrypt(des, output + outputOffset,
+                                 input + offset, length);
         LogStr("wc_Des3CbcDecrypt(des=%p, out, in, inSz) = %d\n", des, ret);
     }
 
@@ -214,11 +249,6 @@ Java_com_wolfssl_wolfcrypt_Des3_native_1update_1internal__ILjava_nio_ByteBuffer_
     else {
         ret = length;
     }
-
-    LogStr("input[%u]: [%p]\n", (word32)length, input + offset);
-    LogHex((byte*) input, offset, length);
-    LogStr("output[%u]: [%p]\n", (word32)length, output);
-    LogHex((byte*) output, 0, length);
 #else
     throwNotCompiledInException(env);
 #endif

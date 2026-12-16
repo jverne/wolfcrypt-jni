@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -37,6 +37,7 @@ import com.wolfssl.wolfcrypt.Rsa;
 import com.wolfssl.wolfcrypt.Rng;
 import com.wolfssl.wolfcrypt.Sha256;
 import com.wolfssl.wolfcrypt.WolfCrypt;
+import com.wolfssl.wolfcrypt.WolfCryptError;
 import com.wolfssl.wolfcrypt.Fips;
 
 import com.wolfssl.wolfcrypt.test.Util;
@@ -371,6 +372,74 @@ public class RsaFipsTest extends FipsTest {
     }
 
     @Test
+    public void PrivateKeyDecodeBadInputUsingByteBuffer() {
+        Rsa rsa = new Rsa();
+        long[] idx = { 0 };
+        ByteBuffer badKey = ByteBuffer.allocateDirect(8);
+
+        /* not a DER sequence */
+        badKey.put(Util.h2b("0102030405060708"));
+        badKey.rewind();
+
+        assertEquals(WolfCrypt.SUCCESS, Fips.InitRsaKey_fips(rsa, null));
+
+        assertTrue(Fips.RsaPrivateKeyDecode_fips(badKey, idx, rsa,
+                badKey.remaining()) < 0);
+
+        Fips.FreeRsaKey_fips(rsa);
+    }
+
+    @Test
+    public void PrivateKeyDecodeBadInputUsingByteArray() {
+        Rsa rsa = new Rsa();
+        long[] idx = { 0 };
+
+        /* not a DER sequence */
+        byte[] badKey = Util.h2b("0102030405060708");
+
+        assertEquals(WolfCrypt.SUCCESS, Fips.InitRsaKey_fips(rsa, null));
+
+        assertTrue(Fips.RsaPrivateKeyDecode_fips(badKey, idx, rsa,
+            badKey.length) < 0);
+
+        Fips.FreeRsaKey_fips(rsa);
+    }
+
+    @Test
+    public void PublicKeyDecodeBadInputUsingByteBuffer() {
+        Rsa rsa = new Rsa();
+        long[] idx = { 0 };
+        ByteBuffer badKey = ByteBuffer.allocateDirect(8);
+
+        /* not a DER sequence */
+        badKey.put(Util.h2b("0102030405060708"));
+        badKey.rewind();
+
+        assertEquals(WolfCrypt.SUCCESS, Fips.InitRsaKey_fips(rsa, null));
+
+        assertTrue(Fips.RsaPublicKeyDecode_fips(badKey, idx, rsa,
+            badKey.remaining()) < 0);
+
+        Fips.FreeRsaKey_fips(rsa);
+    }
+
+    @Test
+    public void PublicKeyDecodeBadInputUsingByteArray() {
+        Rsa rsa = new Rsa();
+        long[] idx = { 0 };
+
+        /* not a DER sequence */
+        byte[] badKey = Util.h2b("0102030405060708");
+
+        assertEquals(WolfCrypt.SUCCESS, Fips.InitRsaKey_fips(rsa, null));
+
+        assertTrue(Fips.RsaPublicKeyDecode_fips(badKey, idx, rsa,
+            badKey.length) < 0);
+
+        Fips.FreeRsaKey_fips(rsa);
+    }
+
+    @Test
     public void PrivateKeyDecodeUsingByteArray() {
         byte[] privKey = Util
                 .h2b("308204a40201000282010100c303d12bfe39a432453b53c8842b2a7c"
@@ -576,6 +645,39 @@ public class RsaFipsTest extends FipsTest {
                 cipher.length, plain, plain.length, rsa));
 
         assertArrayEquals(plain, message);
+
+        Fips.FreeRsaKey_fips(rsa);
+        Fips.FreeRng_fips(rng);
+    }
+
+    @Test
+    public void sslSignShouldRejectNegativeOutLenUsingByteArray() {
+        Rsa rsa = new Rsa();
+        Rng rng = new Rng();
+
+        assertEquals(WolfCrypt.SUCCESS, Fips.InitRsaKey_fips(rsa, null));
+        assertEquals(WolfCrypt.SUCCESS, Fips.InitRng_fips(rng));
+
+        assertEquals(WolfCryptError.BAD_FUNC_ARG.getCode(),
+            Fips.RsaSSL_Sign_fips(new byte[32], 32, new byte[256], -1,
+                rsa, rng));
+
+        Fips.FreeRsaKey_fips(rsa);
+        Fips.FreeRng_fips(rng);
+    }
+
+    @Test
+    public void sslSignShouldRejectNegativeOutLenUsingByteBuffer() {
+        Rsa rsa = new Rsa();
+        Rng rng = new Rng();
+        ByteBuffer in = ByteBuffer.allocateDirect(32);
+        ByteBuffer out = ByteBuffer.allocateDirect(256);
+
+        assertEquals(WolfCrypt.SUCCESS, Fips.InitRsaKey_fips(rsa, null));
+        assertEquals(WolfCrypt.SUCCESS, Fips.InitRng_fips(rng));
+
+        assertEquals(WolfCryptError.BAD_FUNC_ARG.getCode(),
+            Fips.RsaSSL_Sign_fips(in, 32, out, -1, rsa, rng));
 
         Fips.FreeRsaKey_fips(rsa);
         Fips.FreeRng_fips(rng);

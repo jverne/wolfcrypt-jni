@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -47,6 +47,7 @@ import java.security.interfaces.ECPrivateKey;
 
 import com.wolfssl.wolfcrypt.Dh;
 import com.wolfssl.wolfcrypt.Ecc;
+import com.wolfssl.wolfcrypt.WolfCryptException;
 
 /**
  * wolfCrypt JCE Key Agreement wrapper
@@ -133,6 +134,14 @@ public class WolfCryptKeyAgreement extends KeyAgreementSpi {
                         "Failed to get DH public key from Key object");
                 }
 
+                /* Validate peer public key (SP 800-56A) before use */
+                try {
+                    this.dh.checkPublicKey(pubKey);
+                } catch (WolfCryptException e) {
+                    throw new InvalidKeyException(
+                        "DH public key failed validation", e);
+                }
+
                 this.dh.setPublicKey(pubKey);
 
                 break;
@@ -149,7 +158,15 @@ public class WolfCryptKeyAgreement extends KeyAgreementSpi {
                         "Failed to get ECC public key from Key object");
                 }
 
-                this.ecPublic.publicKeyDecode(pubKey);
+                /* Decode then validate peer public key is a valid point on
+                 * the curve before use. */
+                try {
+                    this.ecPublic.publicKeyDecode(pubKey);
+                    this.ecPublic.checkKey();
+                } catch (WolfCryptException e) {
+                    throw new InvalidKeyException(
+                        "ECC public key failed validation", e);
+                }
 
                 break;
         };
@@ -210,10 +227,12 @@ public class WolfCryptKeyAgreement extends KeyAgreementSpi {
              * running on a Java version later than Java 8.
              */
             if (this.type == KeyAgreeType.WC_DH) {
+                zeroArray(tmp);
                 tmp = new byte[this.primeLen];
                 Arrays.fill(tmp, (byte)0);
                 System.arraycopy(secret, 0, tmp,
                     tmp.length - secret.length, secret.length);
+                zeroArray(secret);
                 secret = tmp.clone();
             }
 
@@ -235,6 +254,7 @@ public class WolfCryptKeyAgreement extends KeyAgreementSpi {
         throws IllegalStateException, ShortBufferException {
 
         byte tmp[] = null;
+        byte paddedSecret[] = null;
         int returnLen = 0;
 
         if (this.state != EngineState.WC_PUBKEY_DONE)
@@ -246,103 +266,115 @@ public class WolfCryptKeyAgreement extends KeyAgreementSpi {
             throw new ShortBufferException("Input buffer is null");
         }
 
-        switch (this.type) {
-            case WC_DH:
+        if (offset < 0) {
+            throw new ShortBufferException(
+                "Output buffer offset cannot be negative: " + offset);
+        }
 
-                /* public key has been stored inside this.dh already */
-                tmp = this.dh.makeSharedSecret();
-                if (tmp == null) {
-                    throw new RuntimeException("Error when creating DH " +
-                            "shared secret");
-                }
+        try {
+            switch (this.type) {
+                case WC_DH:
 
-                /* DH shared secrets can vary in length depending on if they
-                 * are padded or not at the beginning with zero bytes to make
-                 * a total output size matching the prime length.
-                 *
-                 * Native wolfCrypt does not prepend zero bytes to DH shared
-                 * secrets, following RFC 5246 (8.1.2) which instructs to
-                 * strip leading zero bytes.
-                 *
-                 * Sun KeyAgreement DH implementations as of after Java 8
-                 * prepend zero bytes if total length is not equal to prime
-                 * length. This was changed with OpenJDK bug fix JDK-7146728.
-                 *
-                 * BouncyCastle also behaves the same way, prepending zero
-                 * bytes if total secret size is not prime length. This
-                 * follows RFC 2631 (2.1.2).
-                 *
-                 * To match Sun and BC behavior, we pad the secret to primeLen
-                 * by prepending zeros for both generateSecret() methods.
-                 */
-                byte[] paddedSecret = new byte[this.primeLen];
-                Arrays.fill(paddedSecret, (byte)0);
-                System.arraycopy(tmp, 0, paddedSecret,
-                    paddedSecret.length - tmp.length, tmp.length);
+                    /* public key has been stored inside this.dh already */
+                    tmp = this.dh.makeSharedSecret();
+                    if (tmp == null) {
+                        throw new RuntimeException("Error when creating DH " +
+                                "shared secret");
+                    }
 
-                if ((sharedSecret.length - offset) < paddedSecret.length) {
-                    zeroArray(tmp);
-                    zeroArray(paddedSecret);
-                    throw new ShortBufferException(
-                        "Output buffer too small when generating " +
-                        "DH shared secret");
-                }
+                    /* DH shared secrets can vary in length depending on if
+                     * they are padded or not at the beginning with zero bytes
+                     * to make a total output size matching the prime length.
+                     *
+                     * Native wolfCrypt does not prepend zero bytes to DH
+                     * shared secrets, following RFC 5246 (8.1.2) which
+                     * instructs to strip leading zero bytes.
+                     *
+                     * Sun KeyAgreement DH implementations as of after Java 8
+                     * prepend zero bytes if total length is not equal to
+                     * prime length. This was changed with OpenJDK bug fix
+                     * JDK-7146728.
+                     *
+                     * BouncyCastle also behaves the same way, prepending
+                     * zero bytes if total secret size is not prime length.
+                     * This follows RFC 2631 (2.1.2).
+                     *
+                     * To match Sun and BC behavior, we pad the secret to
+                     * primeLen by prepending zeros for both generateSecret()
+                     * methods.
+                     */
+                    paddedSecret = new byte[this.primeLen];
+                    Arrays.fill(paddedSecret, (byte)0);
+                    System.arraycopy(tmp, 0, paddedSecret,
+                        paddedSecret.length - tmp.length, tmp.length);
 
-                /* copy padded array back to output offset */
-                System.arraycopy(paddedSecret, 0, sharedSecret, offset,
-                    paddedSecret.length);
+                    if ((sharedSecret.length - offset) <
+                            paddedSecret.length) {
+                        throw new ShortBufferException(
+                            "Output buffer too small when generating " +
+                            "DH shared secret");
+                    }
 
-                returnLen = this.primeLen;
+                    /* copy padded array back to output offset */
+                    System.arraycopy(paddedSecret, 0, sharedSecret, offset,
+                        paddedSecret.length);
 
-                /* reset state, using same private info and alg params */
-                this.state = EngineState.WC_PRIVKEY_DONE;
+                    returnLen = this.primeLen;
 
-                zeroArray(paddedSecret);
+                    /* reset state, using same private info and alg params */
+                    this.state = EngineState.WC_PRIVKEY_DONE;
 
-                break;
+                    break;
 
-            case WC_ECDH:
+                case WC_ECDH:
 
-                tmp = this.ecPrivate.makeSharedSecret(this.ecPublic);
-                if (tmp == null) {
-                    throw new RuntimeException("Error when creating ECDH " +
-                            "shared secret");
-                }
+                    tmp = this.ecPrivate.makeSharedSecret(this.ecPublic);
+                    if (tmp == null) {
+                        throw new RuntimeException("Error when creating " +
+                                "ECDH shared secret");
+                    }
 
-                if ((sharedSecret.length - offset) < tmp.length) {
-                    zeroArray(tmp);
-                    throw new ShortBufferException(
-                        "Output buffer too small when generating " +
-                        "ECDH shared secret");
-                }
+                    if ((sharedSecret.length - offset) < tmp.length) {
+                        throw new ShortBufferException(
+                            "Output buffer too small when generating " +
+                            "ECDH shared secret");
+                    }
 
-                /* copy array back to output ofset */
-                System.arraycopy(tmp, 0, sharedSecret, offset, tmp.length);
+                    /* copy array back to output offset */
+                    System.arraycopy(tmp, 0, sharedSecret, offset,
+                        tmp.length);
 
-                returnLen = tmp.length;
+                    returnLen = tmp.length;
 
-                /* reset state, using same private info and alg params */
-                byte[] priv = this.ecPrivate.exportPrivate();
-                if (priv == null) {
-                    throw new RuntimeException("Error reseting native " +
-                            "wolfCrypt state during ECDH operation");
-                }
+                    /* reset state, using same private info and alg params */
+                    byte[] priv = this.ecPrivate.exportPrivate();
+                    if (priv == null) {
+                        throw new RuntimeException("Error reseting native " +
+                                "wolfCrypt state during ECDH operation");
+                    }
 
-                this.ecPublic.releaseNativeStruct();
-                this.ecPublic = new Ecc();
-                this.ecPrivate.releaseNativeStruct();
-                this.ecPrivate = new Ecc();
-                this.ecPrivate.importPrivateOnCurve(priv, null, this.curveName);
-                zeroArray(priv);
+                    this.ecPublic.releaseNativeStruct();
+                    this.ecPublic = new Ecc();
+                    this.ecPrivate.releaseNativeStruct();
+                    this.ecPrivate = new Ecc();
+                    try {
+                        this.ecPrivate.importPrivateOnCurve(priv, null,
+                                                            this.curveName);
+                    } finally {
+                        zeroArray(priv);
+                    }
 
-                this.state = EngineState.WC_PRIVKEY_DONE;
+                    this.state = EngineState.WC_PRIVKEY_DONE;
 
-                break;
-        };
+                    break;
+            };
+
+        } finally {
+            zeroArray(tmp);
+            zeroArray(paddedSecret);
+        }
 
         log("generated secret, len: " + returnLen);
-
-        zeroArray(tmp);
 
         return returnLen;
     }
@@ -440,37 +472,35 @@ public class WolfCryptKeyAgreement extends KeyAgreementSpi {
                     "AlgorithmParameterSpec is not of type DHParameterSpec");
             }
 
+            /* reject spec that conflicts with the key's own parameters */
+            if (dhKey.getParams() != null &&
+                (!dhKey.getParams().getP().equals(
+                    ((DHParameterSpec)params).getP()) ||
+                 !dhKey.getParams().getG().equals(
+                    ((DHParameterSpec)params).getG()))) {
+                throw new InvalidAlgorithmParameterException(
+                    "DHParameterSpec does not match key parameters");
+            }
+
             paramP = ((DHParameterSpec)params).getP().toByteArray();
             paramG = ((DHParameterSpec)params).getG().toByteArray();
 
-            if (paramP != null && paramG != null) {
-
-                this.dh.setParams(paramP, paramG);
-
-                primeLen = paramP.length;
-
-                /* prime may have leading zero */
-                if (paramP[0] == 0x00) {
-                    primeLen--;
-                }
-
-                return;
-
-            } else {
+            if (paramP == null || paramG == null) {
                 throw new InvalidParameterException(
                     "AlgorithmParameterSpec does not include required " +
                     "DH parameters (P,G)");
             }
         }
+        else {
+            /* try to import params from key */
+            paramP = dhKey.getParams().getP().toByteArray();
+            paramG = dhKey.getParams().getG().toByteArray();
 
-        /* try to import params from key */
-        paramP = dhKey.getParams().getP().toByteArray();
-        paramG = dhKey.getParams().getG().toByteArray();
-
-        if (paramP == null || paramG == null) {
-            throw new InvalidKeyException(
-                "Key must include DH parameters when not called " +
-                "with explicit AlgorithmParameterSpec");
+            if (paramP == null || paramG == null) {
+                throw new InvalidKeyException(
+                    "Key must include DH parameters when not called " +
+                    "with explicit AlgorithmParameterSpec");
+            }
         }
 
         this.dh.setParams(paramP, paramG);
@@ -489,8 +519,11 @@ public class WolfCryptKeyAgreement extends KeyAgreementSpi {
                 "Unable to get DH private key from Key object");
         }
 
-        this.dh.setPrivateKey(dhPriv);
-        zeroArray(dhPriv);
+        try {
+            this.dh.setPrivateKey(dhPriv);
+        } finally {
+            zeroArray(dhPriv);
+        }
 
         return;
     }
@@ -531,6 +564,7 @@ public class WolfCryptKeyAgreement extends KeyAgreementSpi {
         BigInteger privateValue = null;
         BigInteger order = null;
         ECParameterSpec ecParams = null;
+        byte[] privKeyBytes;
 
         if (!(key instanceof ECPrivateKey)) {
             throw new InvalidKeyException(
@@ -568,8 +602,15 @@ public class WolfCryptKeyAgreement extends KeyAgreementSpi {
             throw new InvalidAlgorithmParameterException(
                 "ECC curve is null, please check algorithm parameters");
         }
-        this.ecPrivate.importPrivateOnCurve(ecKey.getS().toByteArray(),
+
+        privKeyBytes = ecKey.getS().toByteArray();
+
+        try {
+            this.ecPrivate.importPrivateOnCurve(privKeyBytes,
                 null, this.curveName);
+        } finally {
+            zeroArray(privKeyBytes);
+        }
     }
 
     /**
@@ -647,7 +688,7 @@ public class WolfCryptKeyAgreement extends KeyAgreementSpi {
             () -> "[" + algString + "] " + msg);
     }
 
-    @SuppressWarnings("deprecation")
+    @SuppressWarnings({"deprecation", "removal"})
     @Override
     protected void finalize() throws Throwable {
         try {

@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -20,18 +20,21 @@
  */
 
 #include <stdint.h>
+#include <limits.h>
 
 #ifdef WOLFSSL_USER_SETTINGS
     #include <wolfssl/wolfcrypt/settings.h>
 #elif !defined(__ANDROID__)
     #include <wolfssl/options.h>
 #endif
+#include <wolfssl/version.h>
 #include <wolfssl/wolfcrypt/rsa.h>
 #include <wolfssl/wolfcrypt/asn.h>
 #include <wolfssl/wolfcrypt/asn_public.h>
 #include <wolfssl/wolfcrypt/error-crypt.h>
 #include <wolfssl/wolfcrypt/misc.h>
 #include <wolfssl/wolfcrypt/hash.h>
+#include <wolfssl/wolfcrypt/memory.h>
 
 #include <com_wolfssl_wolfcrypt_Rsa.h>
 #include <wolfcrypt_jni_NativeStruct.h>
@@ -42,6 +45,11 @@
 
 #if !defined(WC_NO_RNG) && defined(NO_OLD_RNGNAME)
     #define RNG WC_RNG
+#endif
+
+/* RSA_PSS_SALT_LEN_DEFAULT not in FIPSv2 */
+#ifndef RSA_PSS_SALT_LEN_DEFAULT
+    #define RSA_PSS_SALT_LEN_DEFAULT (-1)
 #endif
 
 JNIEXPORT jlong JNICALL
@@ -91,6 +99,47 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Rsa_rsaMinSize
     return (jint)RSA_MIN_SIZE;
 }
 
+JNIEXPORT jlong JNICALL Java_com_wolfssl_wolfcrypt_Rsa_rsaMinExponent
+  (JNIEnv *env, jclass jcl)
+{
+    /* wc_MakeRsaKey() minimum public exponent, smallest odd e > 1 */
+    jlong minExp = 3;
+    (void)env;
+    (void)jcl;
+
+#if !defined(NO_RSA) && defined(HAVE_FIPS)
+    /* FIPS 186-4/186-5 key generation requires e > 2^16 */
+    minExp = WC_RSA_EXPONENT;
+#endif
+
+    return minExp;
+}
+
+JNIEXPORT jboolean JNICALL Java_com_wolfssl_wolfcrypt_Rsa_keyGenSizeAllowed
+  (JNIEnv *env, jclass jcl, jint size)
+{
+    (void)env;
+    (void)jcl;
+
+#ifdef NO_RSA
+    (void)size;
+    return JNI_FALSE;
+#else
+    if (size < RSA_MIN_SIZE || size > RSA_MAX_SIZE) {
+        return JNI_FALSE;
+    }
+
+    #ifdef WC_RSA_FIPS_GEN_MIN
+        /* wc_MakeRsaKey_fips() minimum, defined on FIPS v6+ */
+        if (size < WC_RSA_FIPS_GEN_MIN) {
+            return JNI_FALSE;
+        }
+    #endif
+
+    return JNI_TRUE;
+#endif
+}
+
 JNIEXPORT void JNICALL
 Java_com_wolfssl_wolfcrypt_Rsa_MakeRsaKey(
     JNIEnv *env, jobject this, jint size, jlong e, jobject rng_object)
@@ -112,7 +161,8 @@ Java_com_wolfssl_wolfcrypt_Rsa_MakeRsaKey(
         return;
     }
 
-    if (key == NULL || rng == NULL) {
+    /* e is passed as a C long, reject values that would be truncated */
+    if (key == NULL || rng == NULL || e < LONG_MIN || e > LONG_MAX) {
         ret = BAD_FUNC_ARG;
     }
     else {
@@ -149,7 +199,9 @@ Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaPublicKeyDecodeRaw__Ljava_nio_ByteBuffer_2
     n = getDirectBufferAddress(env, n_object);
     e = getDirectBufferAddress(env, e_object);
 
-    if (key == NULL || n == NULL || e == NULL) {
+    if (key == NULL || n == NULL || e == NULL || nSize < 0 || eSize < 0 ||
+        (nSize > (jlong)getDirectBufferLimit(env, n_object)) ||
+        (eSize > (jlong)getDirectBufferLimit(env, e_object))) {
         ret = BAD_FUNC_ARG;
     }
     else {
@@ -161,10 +213,12 @@ Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaPublicKeyDecodeRaw__Ljava_nio_ByteBuffer_2
     }
 
     LogStr("wc_RsaPublicKeyDecodeRaw(n, nSz, e, eSz) = %d\n", ret);
-    LogStr("n[%u]: [%p]\n", (word32)nSize, n);
-    LogHex((byte*) n, 0, nSize);
-    LogStr("e[%u]: [%p]\n", (word32)eSize, e);
-    LogHex((byte*) e, 0, eSize);
+    if (ret == 0) {
+        LogStr("n[%u]: [%p]\n", (word32)nSize, n);
+        LogHex((byte*) n, 0, nSize);
+        LogStr("e[%u]: [%p]\n", (word32)eSize, e);
+        LogHex((byte*) e, 0, eSize);
+    }
 #else
     throwNotCompiledInException(env);
 #endif
@@ -190,7 +244,9 @@ Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaPublicKeyDecodeRaw___3BJ_3BJ(
     n = getByteArray(env, n_object);
     e = getByteArray(env, e_object);
 
-    if (key == NULL || n == NULL || e == NULL) {
+    if (key == NULL || n == NULL || e == NULL || nSize < 0 || eSize < 0 ||
+        (nSize > (jlong)getByteArrayLength(env, n_object)) ||
+        (eSize > (jlong)getByteArrayLength(env, e_object))) {
         ret = BAD_FUNC_ARG;
     }
     else {
@@ -202,10 +258,12 @@ Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaPublicKeyDecodeRaw___3BJ_3BJ(
     }
 
     LogStr("wc_RsaPublicKeyDecodeRaw(n, nSz, e, eSz) = %d\n", ret);
-    LogStr("n[%u]: [%p]\n", (word32)nSize, n);
-    LogHex((byte*) n, 0, nSize);
-    LogStr("e[%u]: [%p]\n", (word32)eSize, e);
-    LogHex((byte*) e, 0, eSize);
+    if (ret == 0) {
+        LogStr("n[%u]: [%p]\n", (word32)nSize, n);
+        LogHex((byte*) n, 0, nSize);
+        LogStr("e[%u]: [%p]\n", (word32)eSize, e);
+        LogHex((byte*) e, 0, eSize);
+    }
 
     releaseByteArray(env, n_object, n, JNI_ABORT);
     releaseByteArray(env, e_object, e, JNI_ABORT);
@@ -309,7 +367,9 @@ Java_com_wolfssl_wolfcrypt_Rsa_RsaFlattenPublicKey___3B_3J_3B_3J(
     nSz32 = (word32)nSz;
     eSz32 = (word32)eSz;
 
-    if (key == NULL || n == NULL || e == NULL) {
+    if (key == NULL || n == NULL || e == NULL || nSz < 0 || eSz < 0 ||
+        (nSz > (jlong)getByteArrayLength(env, n_object)) ||
+        (eSz > (jlong)getByteArrayLength(env, e_object))) {
         ret = BAD_FUNC_ARG;
     }
     else {
@@ -413,11 +473,14 @@ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaKeyToDer
     }
 
     LogStr("wc_RsaKeyToDer() = %d\n", ret);
-    LogStr("output[%u]: [%p]\n", outputSz, output);
-    LogHex((byte*) output, 0, outputSz);
 
     if (output != NULL) {
+    #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+        !defined(WOLFSSL_NO_FORCE_ZERO)
+        wc_ForceZero(output, outputBufSz);
+    #else
         XMEMSET(output, 0, outputBufSz);
+    #endif
         XFREE(output, NULL, DYNAMIC_TYPE_TMP_BUFFER);
     }
 #else
@@ -448,7 +511,7 @@ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaKeyToPublicDe
         ret = BAD_FUNC_ARG;
     }
 
-    /* Get length of DER encoded RSA private key */
+    /* Get length of DER encoded RSA public key */
     if (ret == 0) {
         ret = wc_RsaKeyToPublicDer(key, NULL, 0);
         if (ret > 0) {
@@ -543,23 +606,6 @@ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaPrivateKeyToP
         }
     }
 
-    /* Get PKCS#8 output size, into pkcs8Sz */
-    if (ret == 0) {
-        ret = wc_CreatePKCS8Key(NULL, &pkcs8Sz, derKey, derKeySz, algoID,
-                                curveOID, oidSz);
-        if (ret == LENGTH_ONLY_E) {
-            pkcs8 = (byte*)XMALLOC(pkcs8Sz, NULL, DYNAMIC_TYPE_TMP_BUFFER);
-            if (pkcs8 == NULL) {
-                ret = MEMORY_E;
-            }
-            else {
-                XMEMSET(pkcs8, 0, pkcs8Sz);
-                pkcs8BufSz = pkcs8Sz;
-                ret = 0;
-            }
-        }
-    }
-
     if (ret == 0) {
         /* Allocate temp buffer to hold DER encoded key */
         derKey = (byte*)XMALLOC(derKeySz, NULL, DYNAMIC_TYPE_TMP_BUFFER);
@@ -578,6 +624,23 @@ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaPrivateKeyToP
         if (ret > 0) {
             derKeySz = ret;
             ret = 0;
+        }
+    }
+
+    /* Get PKCS#8 output size, into pkcs8Sz. */
+    if (ret == 0) {
+        ret = wc_CreatePKCS8Key(NULL, &pkcs8Sz, derKey, derKeySz, algoID,
+                                curveOID, oidSz);
+        if (ret == LENGTH_ONLY_E) {
+            pkcs8 = (byte*)XMALLOC(pkcs8Sz, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+            if (pkcs8 == NULL) {
+                ret = MEMORY_E;
+            }
+            else {
+                XMEMSET(pkcs8, 0, pkcs8Sz);
+                pkcs8BufSz = pkcs8Sz;
+                ret = 0;
+            }
         }
     }
 
@@ -601,11 +664,21 @@ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaPrivateKeyToP
     }
 
     if (derKey != NULL) {
+    #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+        !defined(WOLFSSL_NO_FORCE_ZERO)
+        wc_ForceZero(derKey, derKeyBufSz);
+    #else
         XMEMSET(derKey, 0, derKeyBufSz);
+    #endif
         XFREE(derKey, NULL, DYNAMIC_TYPE_TMP_BUFFER);
     }
     if (pkcs8 != NULL) {
+    #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+        !defined(WOLFSSL_NO_FORCE_ZERO)
+        wc_ForceZero(pkcs8, pkcs8BufSz);
+    #else
         XMEMSET(pkcs8, 0, pkcs8BufSz);
+    #endif
         XFREE(pkcs8,  NULL, DYNAMIC_TYPE_TMP_BUFFER);
     }
 
@@ -714,6 +787,10 @@ Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaSetRNG(
     else {
         return JNI_TRUE;
     }
+#else
+    (void)env;
+    (void)this;
+    (void)rng_object;
 #endif
 
 #else
@@ -732,6 +809,7 @@ Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaPrivateKeyDecode(
     RsaKey* key = NULL;
     byte* k = NULL;
     word32 kSz = 0, index = 0;
+    jboolean kIsCopy = JNI_FALSE;
 
     key = (RsaKey*) getNativeStruct(env, this);
     if ((*env)->ExceptionOccurred(env)) {
@@ -739,7 +817,7 @@ Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaPrivateKeyDecode(
         return;
     }
 
-    k   = getByteArray(env, key_object);
+    k   = getByteArrayIsCopy(env, key_object, &kIsCopy);
     kSz = getByteArrayLength(env, key_object);
 
     if (key == NULL || k == NULL) {
@@ -754,9 +832,8 @@ Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaPrivateKeyDecode(
     }
 
     LogStr("wc_RsaPrivateKeyDecode(k, kSize, key) = %d\n", ret);
-    LogStr("key[%u]: [%p]\n", (word32)kSz, k);
-    LogHex((byte*) k, 0, kSz);
 
+    zeroizeByteArrayCopy(k, kSz, kIsCopy);
     releaseByteArray(env, key_object, k, JNI_ABORT);
 
 #else
@@ -773,6 +850,7 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaPrivateKeyDecodePKC
     RsaKey* key = NULL;
     byte* k = NULL;
     word32 kSz = 0, offset = 0;
+    jboolean kIsCopy = JNI_FALSE;
 
     key = (RsaKey*) getNativeStruct(env, this);
     if ((*env)->ExceptionOccurred(env)) {
@@ -780,7 +858,7 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaPrivateKeyDecodePKC
         return;
     }
 
-    k   = getByteArray(env, key_object);
+    k   = getByteArrayIsCopy(env, key_object, &kIsCopy);
     kSz = getByteArrayLength(env, key_object);
 
     if (key == NULL || k == NULL) {
@@ -803,9 +881,8 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaPrivateKeyDecodePKC
     }
 
     LogStr("wc_RsaPrivateKeyDecodePKCS8(k, kSize, key) = %d\n", ret);
-    LogStr("key[%u]: [%p]\n", (word32)kSz, k);
-    LogHex((byte*) k, 0, kSz);
 
+    zeroizeByteArrayCopy(k, kSz, kIsCopy);
     releaseByteArray(env, key_object, k, JNI_ABORT);
 #else
     throwNotCompiledInException(env);
@@ -984,7 +1061,7 @@ Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaPrivateDecrypt(
     RsaKey* key = NULL;
     byte* ciphertext = NULL;
     byte* output = NULL;
-    word32 size = 0, outputSz = 0;
+    word32 size = 0, outputSz = 0, outputBufSz = 0;
     int encSz = 0;
 
     key = (RsaKey*) getNativeStruct(env, this);
@@ -1009,6 +1086,9 @@ Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaPrivateDecrypt(
             ret = BAD_FUNC_ARG;
         } else {
             outputSz = (word32)encSz;
+            /* Keep full allocation size for zeroization, outputSz shrinks
+             * to plaintext len after decrypt */
+            outputBufSz = outputSz;
         }
     }
 
@@ -1043,10 +1123,14 @@ Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaPrivateDecrypt(
     }
 
     LogStr("wc_RsaPrivateDecrypt(in, inSz, out, outSz, key) = %d\n", ret);
-    LogStr("output[%u]: [%p]\n", outputSz, output);
-    LogHex((byte*) output, 0, outputSz);
 
     if (output != NULL) {
+        #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+            !defined(WOLFSSL_NO_FORCE_ZERO)
+            wc_ForceZero(output, outputBufSz);
+        #else
+            XMEMSET(output, 0, outputBufSz);
+        #endif
         XFREE(output, NULL, DYNAMIC_TYPE_TMP_BUFFER);
     }
     releaseByteArray(env, ciphertext_object, ciphertext, JNI_ABORT);
@@ -1169,7 +1253,7 @@ Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaPrivateDecrypt_1ex(
     RsaKey* key = NULL;
     byte* ciphertext = NULL;
     byte* output = NULL;
-    word32 size = 0, outputSz = 0;
+    word32 size = 0, outputSz = 0, outputBufSz = 0;
     int encSz = 0;
 
     key = (RsaKey*) getNativeStruct(env, this);
@@ -1199,6 +1283,9 @@ Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaPrivateDecrypt_1ex(
             ret = BAD_FUNC_ARG;
         } else {
             outputSz = (word32)encSz;
+            /* Keep full allocation size for zeroization, outputSz shrinks to
+             * the plaintext len after decrypt */
+            outputBufSz = outputSz;
         }
     }
 
@@ -1237,10 +1324,141 @@ Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaPrivateDecrypt_1ex(
     LogStr("wc_RsaPrivateDecrypt_ex(OAEP) = %d\n", ret);
 
     if (output != NULL) {
+        #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+            !defined(WOLFSSL_NO_FORCE_ZERO)
+            wc_ForceZero(output, outputBufSz);
+        #else
+            XMEMSET(output, 0, outputBufSz);
+        #endif
         XFREE(output, NULL, DYNAMIC_TYPE_TMP_BUFFER);
     }
     releaseByteArray(env, ciphertext_object, ciphertext, JNI_ABORT);
 #else
+    throwNotCompiledInException(env);
+#endif
+
+    return result;
+}
+
+JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaDirect(
+    JNIEnv* env, jobject this, jbyteArray input_object, jint opType,
+    jobject rng_object)
+{
+    jbyteArray result = NULL;
+#if !defined(NO_RSA) && (defined(WC_RSA_DIRECT) || defined(WC_RSA_NO_PADDING))
+    int ret = 0;
+    int type = 0;
+    RsaKey* key = NULL;
+    RNG*    rng = NULL;
+    byte* input = NULL;
+    byte* output = NULL;
+    word32 inputSz = 0, outputSz = 0;
+    int encSz = 0;
+    jboolean inputIsCopy = JNI_FALSE;
+
+    key = (RsaKey*) getNativeStruct(env, this);
+    if ((*env)->ExceptionOccurred(env)) {
+        /* getNativeStruct may throw exception, prevent throwing another */
+        return NULL;
+    }
+
+    rng = (RNG*) getNativeStruct(env, rng_object);
+    if ((*env)->ExceptionOccurred(env)) {
+        return NULL;
+    }
+
+    switch (opType) {
+        case com_wolfssl_wolfcrypt_Rsa_RSA_PUBLIC_ENCRYPT:
+            type = RSA_PUBLIC_ENCRYPT;
+            break;
+        case com_wolfssl_wolfcrypt_Rsa_RSA_PUBLIC_DECRYPT:
+            type = RSA_PUBLIC_DECRYPT;
+            break;
+        case com_wolfssl_wolfcrypt_Rsa_RSA_PRIVATE_ENCRYPT:
+            type = RSA_PRIVATE_ENCRYPT;
+            break;
+        case com_wolfssl_wolfcrypt_Rsa_RSA_PRIVATE_DECRYPT:
+            type = RSA_PRIVATE_DECRYPT;
+            break;
+        default:
+            ret = BAD_FUNC_ARG;
+            break;
+    }
+
+    if (ret == 0 && (input_object == NULL || key == NULL || rng == NULL)) {
+        ret = BAD_FUNC_ARG;
+    }
+
+    if (ret == 0) {
+        input = getByteArrayIsCopy(env, input_object, &inputIsCopy);
+        if ((*env)->ExceptionOccurred(env)) {
+            /* GetByteArrayElements failed, leave exception pending */
+            return NULL;
+        }
+        inputSz = getByteArrayLength(env, input_object);
+        if (input == NULL) {
+            ret = BAD_FUNC_ARG;
+        }
+    }
+
+    if (ret == 0) {
+        encSz = wc_RsaEncryptSize(key);
+        if (encSz < 0) {
+            ret = encSz;
+        } else if (encSz == 0) {
+            /* Treat 0 length modulus as error */
+            ret = BAD_FUNC_ARG;
+        } else {
+            outputSz = (word32)encSz;
+        }
+    }
+
+    if (ret == 0) {
+        output = (byte*)XMALLOC(outputSz, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+        if (output == NULL) {
+            ret = MEMORY_E;
+        }
+    }
+
+    if (ret == 0) {
+        XMEMSET(output, 0, outputSz);
+        ret = wc_RsaDirect(input, inputSz, output, &outputSz, key, type, rng);
+        if (ret > 0) {
+            outputSz = (word32)ret;
+            ret = 0;
+        }
+    }
+
+    if (ret == 0) {
+        result = (*env)->NewByteArray(env, outputSz);
+        if (result) {
+            (*env)->SetByteArrayRegion(env, result, 0, outputSz,
+                                       (const jbyte*) output);
+        } else {
+            throwWolfCryptException(env, "Failed to create RSA output array");
+        }
+    } else {
+        throwWolfCryptExceptionFromError(env, ret);
+    }
+
+    LogStr("wc_RsaDirect(type=%d) = %d\n", type, ret);
+
+    if (output != NULL) {
+        #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+            !defined(WOLFSSL_NO_FORCE_ZERO)
+            wc_ForceZero(output, (word32)encSz);
+        #else
+            XMEMSET(output, 0, (word32)encSz);
+        #endif
+        XFREE(output, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+    }
+    zeroizeByteArrayCopy(input, inputSz, inputIsCopy);
+    releaseByteArray(env, input_object, input, JNI_ABORT);
+#else
+    (void)this;
+    (void)input_object;
+    (void)opType;
+    (void)rng_object;
     throwNotCompiledInException(env);
 #endif
 
@@ -1427,6 +1645,7 @@ Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaPSS_1Sign(
     JNIEnv* env, jobject this, jbyteArray data_object, jlong hashType,
     jint mgf, jint saltLen, jobject rng_object)
 {
+    jbyteArray result = NULL;
 #if !defined(NO_RSA) && defined(WC_RSA_PSS)
     int ret = 0;
     int encSz = 0;
@@ -1436,7 +1655,6 @@ Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaPSS_1Sign(
     byte*   signature = NULL;
     word32  dataSz = 0;
     word32  signatureSz = 0;
-    jbyteArray result = NULL;
 
     /* get RsaKey pointer from Java object */
     key = (RsaKey*) getNativeStruct(env, this);
@@ -1532,6 +1750,7 @@ Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaPSS_1Verify(
     JNIEnv* env, jobject this, jbyteArray signature_object,
     jbyteArray data_object, jlong hashType, jint mgf, jint saltLen)
 {
+    jboolean result = JNI_FALSE;
 #if !defined(NO_RSA) && defined(WC_RSA_PSS)
     int ret = 0;
     RsaKey* key = NULL;
@@ -1542,7 +1761,6 @@ Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaPSS_1Verify(
     word32  dataSz = 0;
     word32  outputSz = 0;
     int encSz = 0;
-    jboolean result = JNI_FALSE;
 
     /* get RsaKey pointer from Java object */
     key = (RsaKey*) getNativeStruct(env, this);
@@ -1582,21 +1800,39 @@ Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaPSS_1Verify(
         }
     }
 
+    /* Throw setup failures (bad arguments, allocation, etc) */
+    if (ret < 0) {
+        throwWolfCryptExceptionFromError(env, ret);
+    }
+
     if (ret == 0) {
         XMEMSET(output, 0, outputSz);
 
-        ret = wc_RsaPSS_Verify_ex(signature, signatureSz, output, outputSz,
-                                  (enum wc_HashType)hashType, mgf,
-                                  saltLen, key);
-        if (ret > 0) {
-            /* Now verify the PSS padding with the provided data */
-            ret = wc_RsaPSS_CheckPadding_ex(data, dataSz, output, ret,
-                                            (enum wc_HashType)hashType,
-                                            saltLen, 0);
-            if (ret == 0) {
+        if (saltLen == RSA_PSS_SALT_LEN_DEFAULT) {
+            /* VerifyCheck() sizes the default salt from the modulus bits */
+            ret = wc_RsaPSS_VerifyCheck(signature, signatureSz, output,
+                outputSz, data, dataSz, (enum wc_HashType)hashType, mgf, key);
+            if (ret > 0) {
                 result = JNI_TRUE;
+                ret = 0;
             }
-        } else if (ret < 0) {
+        }
+        else {
+            ret = wc_RsaPSS_Verify_ex(signature, signatureSz, output,
+                outputSz, (enum wc_HashType)hashType, mgf, saltLen, key);
+            if (ret > 0) {
+                /* Now verify the PSS padding with the provided data */
+                ret = wc_RsaPSS_CheckPadding_ex(data, dataSz, output, ret,
+                    (enum wc_HashType)hashType, saltLen, 0);
+                if (ret == 0) {
+                    result = JNI_TRUE;
+                }
+            }
+        }
+
+        /* PSS decode of a bad signature fails with data dependent error codes,
+         * all map to false, only MEMORY_E throws */
+        if (ret == MEMORY_E) {
             throwWolfCryptExceptionFromError(env, ret);
         }
     }
@@ -1630,6 +1866,7 @@ Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaPSS_1VerifyCheck(
     jbyteArray data_object, jbyteArray digest_object, jlong hashType,
     jint mgf, jint saltLen)
 {
+    jboolean result = JNI_FALSE;
 #if !defined(NO_RSA) && defined(WC_RSA_PSS)
     int ret = 0;
     RsaKey* key = NULL;
@@ -1639,7 +1876,6 @@ Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaPSS_1VerifyCheck(
     word32  signatureSz = 0;
     word32  dataSz = 0;
     word32  digestSz = 0;
-    jboolean result = JNI_FALSE;
 
     /* get RsaKey pointer from Java object */
     key = (RsaKey*) getNativeStruct(env, this);
@@ -1685,14 +1921,47 @@ Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaPSS_1VerifyCheck(
         }
     }
 
+    if (ret < 0) {
+        throwWolfCryptExceptionFromError(env, ret);
+    }
+
     if (ret == 0) {
         XMEMSET(output, 0, outputSz);
 
-        ret = wc_RsaPSS_VerifyCheck(signature, signatureSz, output, outputSz,
-            digest, digestSz, (enum wc_HashType)hashType, mgf, key);
-    }
-    if (ret > 0) {
-        result = JNI_TRUE;
+        if ((saltLen == RSA_PSS_SALT_LEN_DEFAULT) ||
+            (saltLen == (int)digestSz)) {
+
+            ret = wc_RsaPSS_VerifyCheck(signature, signatureSz, output,
+                outputSz, digest, digestSz, (enum wc_HashType)hashType,
+                mgf, key);
+            if (ret > 0) {
+                result = JNI_TRUE;
+            }
+            /* PSS decode of a bad signature fails with data dependent
+             * error codes, all map to false, only MEMORY_E throws */
+            else if (ret == MEMORY_E) {
+                throwWolfCryptExceptionFromError(env, ret);
+            }
+        }
+        else {
+            /* Non-default salt length */
+            ret = wc_RsaPSS_Verify_ex(signature, signatureSz, output,
+                outputSz, (enum wc_HashType)hashType, mgf, saltLen, key);
+            if (ret > 0) {
+                /* Verify PSS padding against the provided digest */
+                ret = wc_RsaPSS_CheckPadding_ex(digest, digestSz, output,
+                    (word32)ret, (enum wc_HashType)hashType, saltLen, 0);
+                if (ret == 0) {
+                    result = JNI_TRUE;
+                }
+                else if (ret == MEMORY_E) {
+                    throwWolfCryptExceptionFromError(env, ret);
+                }
+            }
+            else if (ret == MEMORY_E) {
+                throwWolfCryptExceptionFromError(env, ret);
+            }
+        }
     }
 
     LogStr("wc_RsaPSS_VerifyCheck(sig, sigSz, out, outSz, digest, "
@@ -1722,6 +1991,7 @@ Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaPSS_1CheckPadding(
     JNIEnv* env, jobject this, jbyteArray signature_object,
     jbyteArray digest_object, jint hashType, jint mgf, jint saltLen)
 {
+    jboolean result = JNI_FALSE;
 #if !defined(NO_RSA) && defined(WC_RSA_PSS)
     int ret = 0;
     int encSz = 0;
@@ -1732,7 +2002,6 @@ Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaPSS_1CheckPadding(
     word32  signatureSz = 0;
     word32  digestSz = 0;
     word32  pssDataSz = 0;
-    jboolean result = JNI_FALSE;
 
     /* get RsaKey pointer from Java object */
     key = (RsaKey*) getNativeStruct(env, this);
@@ -1772,22 +2041,43 @@ Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaPSS_1CheckPadding(
         }
     }
 
+    if (ret < 0) {
+        throwWolfCryptExceptionFromError(env, ret);
+    }
+
     if (ret == 0) {
         XMEMSET(pssData, 0, pssDataSz);
 
-        /* First decrypt the signature to get PSS padded data */
-        ret = wc_RsaPSS_Verify_ex(signature, signatureSz, pssData, pssDataSz,
-            (enum wc_HashType)hashType, mgf, saltLen, key);
-
-        if (ret > 0) {
-            pssDataSz = ret;
-            /* Now check the PSS padding against the digest */
-            ret = wc_RsaPSS_CheckPadding_ex(digest, digestSz, pssData,
-                pssDataSz, (enum wc_HashType)hashType, saltLen, 0);
+        if (saltLen == RSA_PSS_SALT_LEN_DEFAULT) {
+            /* VerifyCheck() sizes the default salt from the modulus bits */
+            ret = wc_RsaPSS_VerifyCheck(signature, signatureSz, pssData,
+                pssDataSz, digest, digestSz, (enum wc_HashType)hashType, mgf,
+                key);
+            if (ret > 0) {
+                result = JNI_TRUE;
+                ret = 0;
+            }
         }
-    }
-    if (ret == 0) {
-        result = JNI_TRUE;
+        else {
+            /* First decrypt the signature to get PSS padded data */
+            ret = wc_RsaPSS_Verify_ex(signature, signatureSz, pssData,
+                pssDataSz, (enum wc_HashType)hashType, mgf, saltLen, key);
+
+            if (ret > 0) {
+                pssDataSz = ret;
+                /* Now check the PSS padding against the digest */
+                ret = wc_RsaPSS_CheckPadding_ex(digest, digestSz, pssData,
+                    pssDataSz, (enum wc_HashType)hashType, saltLen, 0);
+                if (ret == 0) {
+                    result = JNI_TRUE;
+                }
+            }
+        }
+
+        /* Throw OutOfMemoryError on memory error, other codes map to false */
+        if (ret == MEMORY_E) {
+            throwWolfCryptExceptionFromError(env, ret);
+        }
     }
 
     LogStr("wc_RsaPSS_CheckPadding_ex(digest, digestSz, pss, pssSz, "
@@ -1834,6 +2124,13 @@ Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaExportCrtKey(
     jlong nSz = 0, eSz = 0, dSz = 0, pSz = 0;
     jlong qSz = 0, dPSz = 0, dQSz = 0, uSz = 0;
     word32 nSz32 = 0, eSz32 = 0, dSz32 = 0, pSz32 = 0, qSz32 = 0;
+    word32 dLen = 0, pLen = 0, qLen = 0, dPLen = 0, dQLen = 0, uLen = 0;
+    jboolean dIsCopy = JNI_FALSE;
+    jboolean pIsCopy = JNI_FALSE;
+    jboolean qIsCopy = JNI_FALSE;
+    jboolean dPIsCopy = JNI_FALSE;
+    jboolean dQIsCopy = JNI_FALSE;
+    jboolean uIsCopy = JNI_FALSE;
 
     key = (RsaKey*) getNativeStruct(env, this);
     if ((*env)->ExceptionOccurred(env)) {
@@ -1857,78 +2154,92 @@ Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaExportCrtKey(
         return;
     }
 
-    d = getByteArray(env, d_object);
+    d = getByteArrayIsCopy(env, d_object, &dIsCopy);
+    dLen = getByteArrayLength(env, d_object);
     (*env)->GetLongArrayRegion(env, dSize, 0, 1, &dSz);
     if ((*env)->ExceptionOccurred(env)) {
         releaseByteArray(env, n_object, n, ret);
         releaseByteArray(env, e_object, e, ret);
-        releaseByteArray(env, d_object, d, ret);
+        releaseByteArrayZeroize(env, d_object, d, dLen, dIsCopy, ret);
         return;
     }
 
-    p = getByteArray(env, p_object);
+    p = getByteArrayIsCopy(env, p_object, &pIsCopy);
+    pLen = getByteArrayLength(env, p_object);
     (*env)->GetLongArrayRegion(env, pSize, 0, 1, &pSz);
     if ((*env)->ExceptionOccurred(env)) {
         releaseByteArray(env, n_object, n, ret);
         releaseByteArray(env, e_object, e, ret);
-        releaseByteArray(env, d_object, d, ret);
-        releaseByteArray(env, p_object, p, ret);
+        releaseByteArrayZeroize(env, d_object, d, dLen, dIsCopy, ret);
+        releaseByteArrayZeroize(env, p_object, p, pLen, pIsCopy, ret);
         return;
     }
 
-    q = getByteArray(env, q_object);
+    q = getByteArrayIsCopy(env, q_object, &qIsCopy);
+    qLen = getByteArrayLength(env, q_object);
     (*env)->GetLongArrayRegion(env, qSize, 0, 1, &qSz);
     if ((*env)->ExceptionOccurred(env)) {
         releaseByteArray(env, n_object, n, ret);
         releaseByteArray(env, e_object, e, ret);
-        releaseByteArray(env, d_object, d, ret);
-        releaseByteArray(env, p_object, p, ret);
-        releaseByteArray(env, q_object, q, ret);
+        releaseByteArrayZeroize(env, d_object, d, dLen, dIsCopy, ret);
+        releaseByteArrayZeroize(env, p_object, p, pLen, pIsCopy, ret);
+        releaseByteArrayZeroize(env, q_object, q, qLen, qIsCopy, ret);
         return;
     }
 
-    dP = getByteArray(env, dP_object);
+    dP = getByteArrayIsCopy(env, dP_object, &dPIsCopy);
+    dPLen = getByteArrayLength(env, dP_object);
     (*env)->GetLongArrayRegion(env, dPSize, 0, 1, &dPSz);
     if ((*env)->ExceptionOccurred(env)) {
         releaseByteArray(env, n_object, n, ret);
         releaseByteArray(env, e_object, e, ret);
-        releaseByteArray(env, d_object, d, ret);
-        releaseByteArray(env, p_object, p, ret);
-        releaseByteArray(env, q_object, q, ret);
-        releaseByteArray(env, dP_object, dP, ret);
+        releaseByteArrayZeroize(env, d_object, d, dLen, dIsCopy, ret);
+        releaseByteArrayZeroize(env, p_object, p, pLen, pIsCopy, ret);
+        releaseByteArrayZeroize(env, q_object, q, qLen, qIsCopy, ret);
+        releaseByteArrayZeroize(env, dP_object, dP, dPLen, dPIsCopy, ret);
         return;
     }
 
-    dQ = getByteArray(env, dQ_object);
+    dQ = getByteArrayIsCopy(env, dQ_object, &dQIsCopy);
+    dQLen = getByteArrayLength(env, dQ_object);
     (*env)->GetLongArrayRegion(env, dQSize, 0, 1, &dQSz);
     if ((*env)->ExceptionOccurred(env)) {
         releaseByteArray(env, n_object, n, ret);
         releaseByteArray(env, e_object, e, ret);
-        releaseByteArray(env, d_object, d, ret);
-        releaseByteArray(env, p_object, p, ret);
-        releaseByteArray(env, q_object, q, ret);
-        releaseByteArray(env, dP_object, dP, ret);
-        releaseByteArray(env, dQ_object, dQ, ret);
+        releaseByteArrayZeroize(env, d_object, d, dLen, dIsCopy, ret);
+        releaseByteArrayZeroize(env, p_object, p, pLen, pIsCopy, ret);
+        releaseByteArrayZeroize(env, q_object, q, qLen, qIsCopy, ret);
+        releaseByteArrayZeroize(env, dP_object, dP, dPLen, dPIsCopy, ret);
+        releaseByteArrayZeroize(env, dQ_object, dQ, dQLen, dQIsCopy, ret);
         return;
     }
 
-    u = getByteArray(env, u_object);
+    u = getByteArrayIsCopy(env, u_object, &uIsCopy);
+    uLen = getByteArrayLength(env, u_object);
     (*env)->GetLongArrayRegion(env, uSize, 0, 1, &uSz);
     if ((*env)->ExceptionOccurred(env)) {
         releaseByteArray(env, n_object, n, ret);
         releaseByteArray(env, e_object, e, ret);
-        releaseByteArray(env, d_object, d, ret);
-        releaseByteArray(env, p_object, p, ret);
-        releaseByteArray(env, q_object, q, ret);
-        releaseByteArray(env, dP_object, dP, ret);
-        releaseByteArray(env, dQ_object, dQ, ret);
-        releaseByteArray(env, u_object, u, ret);
+        releaseByteArrayZeroize(env, d_object, d, dLen, dIsCopy, ret);
+        releaseByteArrayZeroize(env, p_object, p, pLen, pIsCopy, ret);
+        releaseByteArrayZeroize(env, q_object, q, qLen, qIsCopy, ret);
+        releaseByteArrayZeroize(env, dP_object, dP, dPLen, dPIsCopy, ret);
+        releaseByteArrayZeroize(env, dQ_object, dQ, dQLen, dQIsCopy, ret);
+        releaseByteArrayZeroize(env, u_object, u, uLen, uIsCopy, ret);
         return;
     }
 
     /* Validate inputs */
     if (key == NULL || n == NULL || e == NULL || d == NULL || p == NULL ||
         q == NULL || dP == NULL || dQ == NULL || u == NULL) {
+        ret = BAD_FUNC_ARG;
+    }
+    /* Supplied buffer sizes must not exceed actual array lengths */
+    else if (nSz < 0 || nSz > (jlong)(*env)->GetArrayLength(env, n_object) ||
+        eSz < 0 || eSz > (jlong)(*env)->GetArrayLength(env, e_object) ||
+        dSz < 0 || dSz > (jlong)(*env)->GetArrayLength(env, d_object) ||
+        pSz < 0 || pSz > (jlong)(*env)->GetArrayLength(env, p_object) ||
+        qSz < 0 || qSz > (jlong)(*env)->GetArrayLength(env, q_object)) {
         ret = BAD_FUNC_ARG;
     }
     else {
@@ -2029,12 +2340,12 @@ Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaExportCrtKey(
     /* Release all byte arrays */
     releaseByteArray(env, n_object, n, ret);
     releaseByteArray(env, e_object, e, ret);
-    releaseByteArray(env, d_object, d, ret);
-    releaseByteArray(env, p_object, p, ret);
-    releaseByteArray(env, q_object, q, ret);
-    releaseByteArray(env, dP_object, dP, ret);
-    releaseByteArray(env, dQ_object, dQ, ret);
-    releaseByteArray(env, u_object, u, ret);
+    releaseByteArrayZeroize(env, d_object, d, dLen, dIsCopy, ret);
+    releaseByteArrayZeroize(env, p_object, p, pLen, pIsCopy, ret);
+    releaseByteArrayZeroize(env, q_object, q, qLen, qIsCopy, ret);
+    releaseByteArrayZeroize(env, dP_object, dP, dPLen, dPIsCopy, ret);
+    releaseByteArrayZeroize(env, dQ_object, dQ, dQLen, dQIsCopy, ret);
+    releaseByteArrayZeroize(env, u_object, u, uLen, uIsCopy, ret);
 #else
     (void)env;
     (void)this;
@@ -2078,6 +2389,12 @@ Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaImportCrtKey(
     byte* u = NULL;
     word32 nSz = 0, eSz = 0, dSz = 0, pSz = 0;
     word32 qSz = 0, dPSz = 0, dQSz = 0, uSz = 0;
+    jboolean dIsCopy = JNI_FALSE;
+    jboolean pIsCopy = JNI_FALSE;
+    jboolean qIsCopy = JNI_FALSE;
+    jboolean dPIsCopy = JNI_FALSE;
+    jboolean dQIsCopy = JNI_FALSE;
+    jboolean uIsCopy = JNI_FALSE;
 
 #ifndef WOLFSSL_PUBLIC_MP
     ret = NOT_COMPILED_IN;
@@ -2097,22 +2414,22 @@ Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaImportCrtKey(
         e = getByteArray(env, e_object);
         eSz = getByteArrayLength(env, e_object);
 
-        d = getByteArray(env, d_object);
+        d = getByteArrayIsCopy(env, d_object, &dIsCopy);
         dSz = getByteArrayLength(env, d_object);
 
-        p = getByteArray(env, p_object);
+        p = getByteArrayIsCopy(env, p_object, &pIsCopy);
         pSz = getByteArrayLength(env, p_object);
 
-        q = getByteArray(env, q_object);
+        q = getByteArrayIsCopy(env, q_object, &qIsCopy);
         qSz = getByteArrayLength(env, q_object);
 
-        dP = getByteArray(env, dP_object);
+        dP = getByteArrayIsCopy(env, dP_object, &dPIsCopy);
         dPSz = getByteArrayLength(env, dP_object);
 
-        dQ = getByteArray(env, dQ_object);
+        dQ = getByteArrayIsCopy(env, dQ_object, &dQIsCopy);
         dQSz = getByteArrayLength(env, dQ_object);
 
-        u = getByteArray(env, u_object);
+        u = getByteArrayIsCopy(env, u_object, &uIsCopy);
         uSz = getByteArrayLength(env, u_object);
 
         /* Validate inputs */
@@ -2170,15 +2487,21 @@ Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaImportCrtKey(
         throwWolfCryptExceptionFromError(env, ret);
     }
 
-    /* Release all byte arrays */
-    releaseByteArray(env, n_object, n, ret);
-    releaseByteArray(env, e_object, e, ret);
-    releaseByteArray(env, d_object, d, ret);
-    releaseByteArray(env, p_object, p, ret);
-    releaseByteArray(env, q_object, q, ret);
-    releaseByteArray(env, dP_object, dP, ret);
-    releaseByteArray(env, dQ_object, dQ, ret);
-    releaseByteArray(env, u_object, u, ret);
+    /* Release all byte arrays, zeroize private components */
+    releaseByteArray(env, n_object, n, JNI_ABORT);
+    releaseByteArray(env, e_object, e, JNI_ABORT);
+    zeroizeByteArrayCopy(d, dSz, dIsCopy);
+    releaseByteArray(env, d_object, d, JNI_ABORT);
+    zeroizeByteArrayCopy(p, pSz, pIsCopy);
+    releaseByteArray(env, p_object, p, JNI_ABORT);
+    zeroizeByteArrayCopy(q, qSz, qIsCopy);
+    releaseByteArray(env, q_object, q, JNI_ABORT);
+    zeroizeByteArrayCopy(dP, dPSz, dPIsCopy);
+    releaseByteArray(env, dP_object, dP, JNI_ABORT);
+    zeroizeByteArrayCopy(dQ, dQSz, dQIsCopy);
+    releaseByteArray(env, dQ_object, dQ, JNI_ABORT);
+    zeroizeByteArrayCopy(u, uSz, uIsCopy);
+    releaseByteArray(env, u_object, u, JNI_ABORT);
 #else
     (void)env;
     (void)this;

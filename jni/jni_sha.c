@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -291,8 +291,8 @@ Java_com_wolfssl_wolfcrypt_Sha_native_1update_1internal__Ljava_nio_ByteBuffer_2I
 
     LogStr("wc_ShaUpdate(sha=%p, data, len) = %d\n", sha, ret);
     if (ret == 0) {
-        LogStr("data[%u]: [%p]\n", (word32)len, data);
-        LogHex(data, 0, len);
+        LogStr("data[%u]: [%p]\n", (word32)len, data + position);
+        LogHex(data, position, len);
     }
 #else
     throwNotCompiledInException(env);
@@ -319,7 +319,7 @@ Java_com_wolfssl_wolfcrypt_Sha_native_1update_1internal___3BII(
     dataSz = getByteArrayLength(env, data_buffer);
 
     if (sha == NULL || data == NULL || offset < 0 || len < 0 ||
-        (word32)(offset + len) > dataSz) {
+        ((jlong)offset + (jlong)len) > (jlong)dataSz) {
         ret = BAD_FUNC_ARG;
     }
     else {
@@ -331,7 +331,7 @@ Java_com_wolfssl_wolfcrypt_Sha_native_1update_1internal___3BII(
 
     LogStr("wc_ShaUpdate_fips(sha=%p, data, len) = %d\n", sha, ret);
     if (ret == 0) {
-        LogStr("data[%u]: [%p]\n", (word32)len, data);
+        LogStr("data[%u]: [%p]\n", (word32)len, data + offset);
         LogHex(data, offset, len);
     }
 
@@ -349,6 +349,7 @@ Java_com_wolfssl_wolfcrypt_Sha_native_1final_1internal__Ljava_nio_ByteBuffer_2I(
     int ret = 0;
     Sha*  sha  = NULL;
     byte* hash = NULL;
+    jlong hashSz = 0;
 
     sha = (Sha*) getNativeStruct(env, this);
     if ((*env)->ExceptionOccurred(env)) {
@@ -357,8 +358,10 @@ Java_com_wolfssl_wolfcrypt_Sha_native_1final_1internal__Ljava_nio_ByteBuffer_2I(
     }
 
     hash = getDirectBufferAddress(env, hash_buffer);
+    hashSz = (*env)->GetDirectBufferCapacity(env, hash_buffer);
 
-    ret = (!sha || !hash)
+    ret = (!sha || !hash || position < 0 ||
+           ((jlong)position + SHA_DIGEST_SIZE) > hashSz)
         ? BAD_FUNC_ARG
         : wc_ShaFinal(sha, hash + position);
 
@@ -366,8 +369,10 @@ Java_com_wolfssl_wolfcrypt_Sha_native_1final_1internal__Ljava_nio_ByteBuffer_2I(
         throwWolfCryptExceptionFromError(env, ret);
 
     LogStr("wc_ShaFinal(sha=%p, hash) = %d\n", sha, ret);
-    LogStr("hash[%u]: [%p]\n", (word32)SHA_DIGEST_SIZE, hash);
-    LogHex(hash, 0, SHA_DIGEST_SIZE);
+    if (hash != NULL) {
+        LogStr("hash[%u]: [%p]\n", (word32)SHA_DIGEST_SIZE, hash + position);
+        LogHex(hash, position, SHA_DIGEST_SIZE);
+    }
 #else
     throwNotCompiledInException(env);
 #endif
@@ -390,18 +395,51 @@ Java_com_wolfssl_wolfcrypt_Sha_native_1final_1internal___3B(
 
     hash = getByteArray(env, hash_buffer);
 
-    ret = (!sha || !hash)
-        ? BAD_FUNC_ARG
-        : wc_ShaFinal(sha, hash);
+    if (sha == NULL || hash == NULL ||
+        getByteArrayLength(env, hash_buffer) < SHA_DIGEST_SIZE) {
+        ret = BAD_FUNC_ARG;
+    }
+    else {
+        ret = wc_ShaFinal(sha, hash);
+    }
 
     if (ret != 0)
         throwWolfCryptExceptionFromError(env, ret);
 
     LogStr("wc_ShaFinal(sha=%p, hash) = %d\n", sha, ret);
-    LogStr("hash[%u]: [%p]\n", (word32)SHA_DIGEST_SIZE, hash);
-    LogHex(hash, 0, SHA_DIGEST_SIZE);
+    if (ret == 0) {
+        LogStr("hash[%u]: [%p]\n", (word32)SHA_DIGEST_SIZE, hash);
+        LogHex(hash, 0, SHA_DIGEST_SIZE);
+    }
 
     releaseByteArray(env, hash_buffer, hash, ret);
+#else
+    throwNotCompiledInException(env);
+#endif
+}
+
+JNIEXPORT void JNICALL
+Java_com_wolfssl_wolfcrypt_Sha_native_1free_1internal(
+    JNIEnv* env, jobject this)
+{
+#ifndef NO_SHA
+    Sha* sha = (Sha*) getNativeStruct(env, this);
+    if ((*env)->ExceptionOccurred(env)) {
+        /* getNativeStruct may throw exception, prevent throwing another */
+        return;
+    }
+
+    if (sha != NULL) {
+        wc_ShaFree(sha);
+    #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+        !defined(WOLFSSL_NO_FORCE_ZERO)
+        wc_ForceZero(sha, sizeof(Sha));
+    #else
+        XMEMSET(sha, 0, sizeof(Sha));
+    #endif
+    }
+
+    LogStr("wc_ShaFree(sha=%p)\n", sha);
 #else
     throwNotCompiledInException(env);
 #endif
@@ -504,8 +542,8 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Sha224_native_1update_1interna
 
     LogStr("wc_Sha224Update(sha=%p, data, len) = %d\n", sha, ret);
     if (ret == 0) {
-        LogStr("data[%u]: [%p]\n", (word32)len, data);
-        LogHex(data, 0, len);
+        LogStr("data[%u]: [%p]\n", (word32)len, data + position);
+        LogHex(data, position, len);
     }
 #else
     (void)env;
@@ -536,7 +574,7 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Sha224_native_1update_1interna
     dataSz = getByteArrayLength(env, data_buffer);
 
     if (sha == NULL || data == NULL || offset < 0 || len < 0 ||
-        (word32)(offset + len) > dataSz) {
+        ((jlong)offset + (jlong)len) > (jlong)dataSz) {
         ret = BAD_FUNC_ARG;
     }
     else {
@@ -571,6 +609,7 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Sha224_native_1final_1internal
     int ret = 0;
     Sha224* sha = NULL;
     byte*  hash = NULL;
+    jlong hashSz = 0;
 
     sha = (Sha224*) getNativeStruct(env, this);
     if ((*env)->ExceptionOccurred(env)) {
@@ -579,8 +618,10 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Sha224_native_1final_1internal
     }
 
     hash = getDirectBufferAddress(env, hash_buffer);
+    hashSz = (*env)->GetDirectBufferCapacity(env, hash_buffer);
 
-    if (sha == NULL || hash == NULL) {
+    if (sha == NULL || hash == NULL || position < 0 ||
+        ((jlong)position + SHA224_DIGEST_SIZE) > hashSz) {
         ret = BAD_FUNC_ARG;
     }
     else {
@@ -592,8 +633,11 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Sha224_native_1final_1internal
     }
 
     LogStr("wc_Sha224Final(sha=%p, hash) = %d\n", sha, ret);
-    LogStr("hash[%u]: [%p]\n", (word32)SHA224_DIGEST_SIZE, hash);
-    LogHex(hash, 0, SHA224_DIGEST_SIZE);
+    if (hash != NULL) {
+        LogStr("hash[%u]: [%p]\n", (word32)SHA224_DIGEST_SIZE,
+            hash + position);
+        LogHex(hash, position, SHA224_DIGEST_SIZE);
+    }
 #else
     (void)env;
     (void)this;
@@ -619,7 +663,8 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Sha224_native_1final_1internal
 
     hash = getByteArray(env, hash_buffer);
 
-    if (sha == NULL || hash == NULL) {
+    if (sha == NULL || hash == NULL ||
+        getByteArrayLength(env, hash_buffer) < SHA224_DIGEST_SIZE) {
         ret = BAD_FUNC_ARG;
     }
     else {
@@ -631,8 +676,10 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Sha224_native_1final_1internal
     }
 
     LogStr("wc_Sha224Final(sha=%p, hash) = %d\n", sha, ret);
-    LogStr("hash[%u]: [%p]\n", (word32)SHA224_DIGEST_SIZE, hash);
-    LogHex(hash, 0, SHA224_DIGEST_SIZE);
+    if (ret == 0) {
+        LogStr("hash[%u]: [%p]\n", (word32)SHA224_DIGEST_SIZE, hash);
+        LogHex(hash, 0, SHA224_DIGEST_SIZE);
+    }
 
     releaseByteArray(env, hash_buffer, hash, ret);
 #else
@@ -640,6 +687,33 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Sha224_native_1final_1internal
     (void)this;
     (void)hash_buffer;
 
+    throwNotCompiledInException(env);
+#endif
+}
+
+JNIEXPORT void JNICALL
+Java_com_wolfssl_wolfcrypt_Sha224_native_1free_1internal(
+    JNIEnv* env, jobject this)
+{
+#ifdef WOLFSSL_SHA224
+    Sha224* sha = (Sha224*) getNativeStruct(env, this);
+    if ((*env)->ExceptionOccurred(env)) {
+        /* getNativeStruct may throw exception, prevent throwing another */
+        return;
+    }
+
+    if (sha != NULL) {
+        wc_Sha224Free(sha);
+    #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+        !defined(WOLFSSL_NO_FORCE_ZERO)
+        wc_ForceZero(sha, sizeof(Sha224));
+    #else
+        XMEMSET(sha, 0, sizeof(Sha224));
+    #endif
+    }
+
+    LogStr("wc_Sha224Free(sha=%p)\n", sha);
+#else
     throwNotCompiledInException(env);
 #endif
 }
@@ -734,8 +808,8 @@ Java_com_wolfssl_wolfcrypt_Sha256_native_1update_1internal__Ljava_nio_ByteBuffer
 
     LogStr("wc_Sha256Update(sha=%p, data, len) = %d\n", sha, ret);
     if (ret == 0) {
-        LogStr("data[%u]: [%p]\n", (word32)len, data);
-        LogHex(data, 0, len);
+        LogStr("data[%u]: [%p]\n", (word32)len, data + position);
+        LogHex(data, position, len);
     }
 #else
     throwNotCompiledInException(env);
@@ -763,7 +837,7 @@ Java_com_wolfssl_wolfcrypt_Sha256_native_1update_1internal___3BII(
     dataSz = getByteArrayLength(env, data_buffer);
 
     if (sha == NULL || data == NULL || offset < 0 || len < 0 ||
-        (word32)(offset + len) > dataSz) {
+        ((jlong)offset + (jlong)len) > (jlong)dataSz) {
         ret = BAD_FUNC_ARG;
     }
     else {
@@ -776,8 +850,8 @@ Java_com_wolfssl_wolfcrypt_Sha256_native_1update_1internal___3BII(
 
     LogStr("wc_Sha256Update(sha=%p, data, len) = %d\n", sha, ret);
     if (ret == 0) {
-        LogStr("data[%u]: [%p]\n", (word32)len, data);
-        LogHex(data, 0, len);
+        LogStr("data[%u]: [%p]\n", (word32)len, data + offset);
+        LogHex(data, offset, len);
     }
 
     releaseByteArray(env, data_buffer, data, JNI_ABORT);
@@ -794,6 +868,7 @@ Java_com_wolfssl_wolfcrypt_Sha256_native_1final_1internal__Ljava_nio_ByteBuffer_
     int ret = 0;
     Sha256* sha = NULL;
     byte*  hash = NULL;
+    jlong hashSz = 0;
 
     sha = (Sha256*) getNativeStruct(env, this);
     if ((*env)->ExceptionOccurred(env)) {
@@ -802,8 +877,10 @@ Java_com_wolfssl_wolfcrypt_Sha256_native_1final_1internal__Ljava_nio_ByteBuffer_
     }
 
     hash = getDirectBufferAddress(env, hash_buffer);
+    hashSz = (*env)->GetDirectBufferCapacity(env, hash_buffer);
 
-    ret = (!sha || !hash)
+    ret = (!sha || !hash || position < 0 ||
+           ((jlong)position + SHA256_DIGEST_SIZE) > hashSz)
         ? BAD_FUNC_ARG
         : wc_Sha256Final(sha, hash + position);
 
@@ -811,8 +888,11 @@ Java_com_wolfssl_wolfcrypt_Sha256_native_1final_1internal__Ljava_nio_ByteBuffer_
         throwWolfCryptExceptionFromError(env, ret);
 
     LogStr("wc_Sha256Final(sha=%p, hash) = %d\n", sha, ret);
-    LogStr("hash[%u]: [%p]\n", (word32)SHA256_DIGEST_SIZE, hash);
-    LogHex(hash, 0, SHA256_DIGEST_SIZE);
+    if (hash != NULL) {
+        LogStr("hash[%u]: [%p]\n", (word32)SHA256_DIGEST_SIZE,
+            hash + position);
+        LogHex(hash, position, SHA256_DIGEST_SIZE);
+    }
 #else
     throwNotCompiledInException(env);
 #endif
@@ -835,18 +915,51 @@ Java_com_wolfssl_wolfcrypt_Sha256_native_1final_1internal___3B(
 
     hash = getByteArray(env, hash_buffer);
 
-    ret = (!sha || !hash)
-        ? BAD_FUNC_ARG
-        : wc_Sha256Final(sha, hash);
+    if (sha == NULL || hash == NULL ||
+        getByteArrayLength(env, hash_buffer) < SHA256_DIGEST_SIZE) {
+        ret = BAD_FUNC_ARG;
+    }
+    else {
+        ret = wc_Sha256Final(sha, hash);
+    }
 
     if (ret != 0)
         throwWolfCryptExceptionFromError(env, ret);
 
     LogStr("wc_Sha256Final(sha=%p, hash) = %d\n", sha, ret);
-    LogStr("hash[%u]: [%p]\n", (word32)SHA256_DIGEST_SIZE, hash);
-    LogHex(hash, 0, SHA256_DIGEST_SIZE);
+    if (ret == 0) {
+        LogStr("hash[%u]: [%p]\n", (word32)SHA256_DIGEST_SIZE, hash);
+        LogHex(hash, 0, SHA256_DIGEST_SIZE);
+    }
 
     releaseByteArray(env, hash_buffer, hash, ret);
+#else
+    throwNotCompiledInException(env);
+#endif
+}
+
+JNIEXPORT void JNICALL
+Java_com_wolfssl_wolfcrypt_Sha256_native_1free_1internal(
+    JNIEnv* env, jobject this)
+{
+#ifndef NO_SHA256
+    Sha256* sha = (Sha256*) getNativeStruct(env, this);
+    if ((*env)->ExceptionOccurred(env)) {
+        /* getNativeStruct may throw exception, prevent throwing another */
+        return;
+    }
+
+    if (sha != NULL) {
+        wc_Sha256Free(sha);
+    #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+        !defined(WOLFSSL_NO_FORCE_ZERO)
+        wc_ForceZero(sha, sizeof(Sha256));
+    #else
+        XMEMSET(sha, 0, sizeof(Sha256));
+    #endif
+    }
+
+    LogStr("wc_Sha256Free(sha=%p)\n", sha);
 #else
     throwNotCompiledInException(env);
 #endif
@@ -941,8 +1054,8 @@ Java_com_wolfssl_wolfcrypt_Sha384_native_1update_1internal__Ljava_nio_ByteBuffer
 
     LogStr("wc_Sha384Update(sha=%p, data, len) = %d\n", sha, ret);
     if (ret == 0) {
-        LogStr("data[%u]: [%p]\n", (word32)len, data);
-        LogHex(data, 0, len);
+        LogStr("data[%u]: [%p]\n", (word32)len, data + position);
+        LogHex(data, position, len);
     }
 #else
     throwNotCompiledInException(env);
@@ -969,7 +1082,7 @@ Java_com_wolfssl_wolfcrypt_Sha384_native_1update_1internal___3BII(
     dataSz = getByteArrayLength(env, data_buffer);
 
     if (sha == NULL || data == NULL || offset < 0 || len < 0 ||
-        (word32)(offset + len) > dataSz) {
+        ((jlong)offset + (jlong)len) > (jlong)dataSz) {
         ret = BAD_FUNC_ARG;
     }
     else {
@@ -1000,6 +1113,7 @@ Java_com_wolfssl_wolfcrypt_Sha384_native_1final_1internal__Ljava_nio_ByteBuffer_
     int ret = 0;
     Sha384* sha = NULL;
     byte*  hash = NULL;
+    jlong hashSz = 0;
 
     sha = (Sha384*) getNativeStruct(env, this);
     if ((*env)->ExceptionOccurred(env)) {
@@ -1008,8 +1122,10 @@ Java_com_wolfssl_wolfcrypt_Sha384_native_1final_1internal__Ljava_nio_ByteBuffer_
     }
 
     hash = getDirectBufferAddress(env, hash_buffer);
+    hashSz = (*env)->GetDirectBufferCapacity(env, hash_buffer);
 
-    ret = (!sha || !hash)
+    ret = (!sha || !hash || position < 0 ||
+           ((jlong)position + SHA384_DIGEST_SIZE) > hashSz)
         ? BAD_FUNC_ARG
         : wc_Sha384Final(sha, hash + position);
 
@@ -1017,8 +1133,11 @@ Java_com_wolfssl_wolfcrypt_Sha384_native_1final_1internal__Ljava_nio_ByteBuffer_
         throwWolfCryptExceptionFromError(env, ret);
 
     LogStr("wc_Sha384Final(sha=%p, hash) = %d\n", sha, ret);
-    LogStr("hash[%u]: [%p]\n", (word32)SHA384_DIGEST_SIZE, hash);
-    LogHex(hash, 0, SHA384_DIGEST_SIZE);
+    if (hash != NULL) {
+        LogStr("hash[%u]: [%p]\n", (word32)SHA384_DIGEST_SIZE,
+            hash + position);
+        LogHex(hash, position, SHA384_DIGEST_SIZE);
+    }
 #else
     throwNotCompiledInException(env);
 #endif
@@ -1041,18 +1160,51 @@ Java_com_wolfssl_wolfcrypt_Sha384_native_1final_1internal___3B(
 
     hash = getByteArray(env, hash_buffer);
 
-    ret = (!sha || !hash)
-        ? BAD_FUNC_ARG
-        : wc_Sha384Final(sha, hash);
+    if (sha == NULL || hash == NULL ||
+        getByteArrayLength(env, hash_buffer) < SHA384_DIGEST_SIZE) {
+        ret = BAD_FUNC_ARG;
+    }
+    else {
+        ret = wc_Sha384Final(sha, hash);
+    }
 
     if (ret != 0)
         throwWolfCryptExceptionFromError(env, ret);
 
     LogStr("wc_Sha384Final(sha=%p, hash) = %d\n", sha, ret);
-    LogStr("hash[%u]: [%p]\n", (word32)SHA384_DIGEST_SIZE, hash);
-    LogHex(hash, 0, SHA384_DIGEST_SIZE);
+    if (ret == 0) {
+        LogStr("hash[%u]: [%p]\n", (word32)SHA384_DIGEST_SIZE, hash);
+        LogHex(hash, 0, SHA384_DIGEST_SIZE);
+    }
 
     releaseByteArray(env, hash_buffer, hash, ret);
+#else
+    throwNotCompiledInException(env);
+#endif
+}
+
+JNIEXPORT void JNICALL
+Java_com_wolfssl_wolfcrypt_Sha384_native_1free_1internal(
+    JNIEnv* env, jobject this)
+{
+#ifdef WOLFSSL_SHA384
+    Sha384* sha = (Sha384*) getNativeStruct(env, this);
+    if ((*env)->ExceptionOccurred(env)) {
+        /* getNativeStruct may throw exception, prevent throwing another */
+        return;
+    }
+
+    if (sha != NULL) {
+        wc_Sha384Free(sha);
+    #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+        !defined(WOLFSSL_NO_FORCE_ZERO)
+        wc_ForceZero(sha, sizeof(Sha384));
+    #else
+        XMEMSET(sha, 0, sizeof(Sha384));
+    #endif
+    }
+
+    LogStr("wc_Sha384Free(sha=%p)\n", sha);
 #else
     throwNotCompiledInException(env);
 #endif
@@ -1147,8 +1299,8 @@ Java_com_wolfssl_wolfcrypt_Sha512_native_1update_1internal__Ljava_nio_ByteBuffer
 
     LogStr("wc_Sha512Update(sha=%p, data, len) = %d\n", sha, ret);
     if (ret == 0) {
-        LogStr("data[%u]: [%p]\n", (word32)len, data);
-        LogHex(data, 0, len);
+        LogStr("data[%u]: [%p]\n", (word32)len, data + position);
+        LogHex(data, position, len);
     }
 #else
     throwNotCompiledInException(env);
@@ -1176,7 +1328,7 @@ Java_com_wolfssl_wolfcrypt_Sha512_native_1update_1internal___3BII(
     dataSz = getByteArrayLength(env, data_buffer);
 
     if (sha == NULL || data == NULL || offset < 0 || len < 0 ||
-        (word32)(offset + len) > dataSz) {
+        ((jlong)offset + (jlong)len) > (jlong)dataSz) {
         ret = BAD_FUNC_ARG;
     }
     else {
@@ -1207,6 +1359,7 @@ Java_com_wolfssl_wolfcrypt_Sha512_native_1final_1internal__Ljava_nio_ByteBuffer_
     int ret = 0;
     Sha512* sha = NULL;
     byte*  hash = NULL;
+    jlong hashSz = 0;
 
     sha = (Sha512*) getNativeStruct(env, this);
     if ((*env)->ExceptionOccurred(env)) {
@@ -1215,8 +1368,10 @@ Java_com_wolfssl_wolfcrypt_Sha512_native_1final_1internal__Ljava_nio_ByteBuffer_
     }
 
     hash = getDirectBufferAddress(env, hash_buffer);
+    hashSz = (*env)->GetDirectBufferCapacity(env, hash_buffer);
 
-    ret = (!sha || !hash)
+    ret = (!sha || !hash || position < 0 ||
+           ((jlong)position + SHA512_DIGEST_SIZE) > hashSz)
         ? BAD_FUNC_ARG
         : wc_Sha512Final(sha, hash + position);
 
@@ -1224,8 +1379,11 @@ Java_com_wolfssl_wolfcrypt_Sha512_native_1final_1internal__Ljava_nio_ByteBuffer_
         throwWolfCryptExceptionFromError(env, ret);
 
     LogStr("wc_Sha512Final(sha=%p, hash) = %d\n", sha, ret);
-    LogStr("hash[%u]: [%p]\n", (word32)SHA512_DIGEST_SIZE, hash);
-    LogHex(hash, 0, SHA512_DIGEST_SIZE);
+    if (hash != NULL) {
+        LogStr("hash[%u]: [%p]\n", (word32)SHA512_DIGEST_SIZE,
+            hash + position);
+        LogHex(hash, position, SHA512_DIGEST_SIZE);
+    }
 #else
     throwNotCompiledInException(env);
 #endif
@@ -1248,18 +1406,51 @@ Java_com_wolfssl_wolfcrypt_Sha512_native_1final_1internal___3B(
 
     hash = getByteArray(env, hash_buffer);
 
-    ret = (!sha || !hash)
-        ? BAD_FUNC_ARG
-        : wc_Sha512Final(sha, hash);
+    if (sha == NULL || hash == NULL ||
+        getByteArrayLength(env, hash_buffer) < SHA512_DIGEST_SIZE) {
+        ret = BAD_FUNC_ARG;
+    }
+    else {
+        ret = wc_Sha512Final(sha, hash);
+    }
 
     if (ret != 0)
         throwWolfCryptExceptionFromError(env, ret);
 
     LogStr("wc_Sha512Final(sha=%p, hash) = %d\n", sha, ret);
-    LogStr("hash[%u]: [%p]\n", (word32)SHA512_DIGEST_SIZE, hash);
-    LogHex(hash, 0, SHA512_DIGEST_SIZE);
+    if (ret == 0) {
+        LogStr("hash[%u]: [%p]\n", (word32)SHA512_DIGEST_SIZE, hash);
+        LogHex(hash, 0, SHA512_DIGEST_SIZE);
+    }
 
     releaseByteArray(env, hash_buffer, hash, ret);
+#else
+    throwNotCompiledInException(env);
+#endif
+}
+
+JNIEXPORT void JNICALL
+Java_com_wolfssl_wolfcrypt_Sha512_native_1free_1internal(
+    JNIEnv* env, jobject this)
+{
+#ifdef WOLFSSL_SHA512
+    Sha512* sha = (Sha512*) getNativeStruct(env, this);
+    if ((*env)->ExceptionOccurred(env)) {
+        /* getNativeStruct may throw exception, prevent throwing another */
+        return;
+    }
+
+    if (sha != NULL) {
+        wc_Sha512Free(sha);
+    #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+        !defined(WOLFSSL_NO_FORCE_ZERO)
+        wc_ForceZero(sha, sizeof(Sha512));
+    #else
+        XMEMSET(sha, 0, sizeof(Sha512));
+    #endif
+    }
+
+    LogStr("wc_Sha512Free(sha=%p)\n", sha);
 #else
     throwNotCompiledInException(env);
 #endif
@@ -1299,6 +1490,11 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Sha3_native_1init_1internal
     wc_Sha3* sha = NULL;
 
     sha = (wc_Sha3*) getNativeStruct(env, this);
+    if ((*env)->ExceptionOccurred(env)) {
+        /* getNativeStruct may throw exception, prevent throwing another */
+        return;
+    }
+
     if (sha == NULL) {
         ret = BAD_FUNC_ARG;
     }
@@ -1306,16 +1502,16 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Sha3_native_1init_1internal
     if (ret == 0) {
         switch (hashType) {
             case WC_HASH_TYPE_SHA3_224:
-                ret = wc_InitSha3_224(sha, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+                ret = wc_InitSha3_224(sha, NULL, INVALID_DEVID);
                 break;
             case WC_HASH_TYPE_SHA3_256:
-                ret = wc_InitSha3_256(sha, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+                ret = wc_InitSha3_256(sha, NULL, INVALID_DEVID);
                 break;
             case WC_HASH_TYPE_SHA3_384:
-                ret = wc_InitSha3_384(sha, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+                ret = wc_InitSha3_384(sha, NULL, INVALID_DEVID);
                 break;
             case WC_HASH_TYPE_SHA3_512:
-                ret = wc_InitSha3_512(sha, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+                ret = wc_InitSha3_512(sha, NULL, INVALID_DEVID);
                 break;
             default:
                 ret = BAD_FUNC_ARG;
@@ -1438,8 +1634,8 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Sha3_native_1update_1internal_
 
     LogStr("wc_Sha3_Update(sha=%p, data, len) = %d\n", sha, ret);
     if (ret == 0) {
-        LogStr("data[%u]: [%p]\n", (word32)len, data);
-        LogHex(data, 0, len);
+        LogStr("data[%u]: [%p]\n", (word32)len, data + offset);
+        LogHex(data, offset, len);
     }
 #else
     (void)env;
@@ -1471,7 +1667,7 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Sha3_native_1update_1internal_
     dataSz = getByteArrayLength(env, data_buffer);
 
     if (sha == NULL || data == NULL || offset < 0 || len < 0 ||
-        (word32)(offset + len) > dataSz) {
+        ((jlong)offset + (jlong)len) > (jlong)dataSz) {
         ret = BAD_FUNC_ARG;
     }
 
@@ -1501,7 +1697,7 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Sha3_native_1update_1internal_
 
     LogStr("wc_Sha3_Update(sha=%p, data, len) = %d\n", sha, ret);
     if (ret == 0) {
-        LogStr("data[%u]: [%p]\n", (word32)len, data);
+        LogStr("data[%u]: [%p]\n", (word32)len, data + offset);
         LogHex(data, offset, len);
     }
 
@@ -1524,6 +1720,8 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Sha3_native_1final_1internal__
     int ret = 0;
     wc_Sha3* sha = NULL;
     byte* hash = NULL;
+    jlong hashSz = 0;
+    word32 digestSz = 0;
 
     sha = (wc_Sha3*) getNativeStruct(env, this);
     if ((*env)->ExceptionOccurred(env)) {
@@ -1532,8 +1730,34 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Sha3_native_1final_1internal__
     }
 
     hash = getDirectBufferAddress(env, hash_buffer);
+    hashSz = (*env)->GetDirectBufferCapacity(env, hash_buffer);
 
     if (sha == NULL || hash == NULL) {
+        ret = BAD_FUNC_ARG;
+    }
+
+    if (ret == 0) {
+        switch(hashType) {
+            case WC_HASH_TYPE_SHA3_224:
+                digestSz = WC_SHA3_224_DIGEST_SIZE;
+                break;
+            case WC_HASH_TYPE_SHA3_256:
+                digestSz = WC_SHA3_256_DIGEST_SIZE;
+                break;
+            case WC_HASH_TYPE_SHA3_384:
+                digestSz = WC_SHA3_384_DIGEST_SIZE;
+                break;
+            case WC_HASH_TYPE_SHA3_512:
+                digestSz = WC_SHA3_512_DIGEST_SIZE;
+                break;
+            default:
+                ret = BAD_FUNC_ARG;
+                break;
+        }
+    }
+
+    if (ret == 0 &&
+        (position < 0 || ((jlong)position + digestSz) > hashSz)) {
         ret = BAD_FUNC_ARG;
     }
 
@@ -1579,6 +1803,7 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Sha3_native_1final_1internal__
     int ret = 0;
     wc_Sha3* sha = NULL;
     byte* hash = NULL;
+    word32 hashSz = 0;
 
     sha = (wc_Sha3*) getNativeStruct(env, this);
     if ((*env)->ExceptionOccurred(env)) {
@@ -1593,18 +1818,39 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Sha3_native_1final_1internal__
     }
 
     if (ret == 0) {
+        hashSz = getByteArrayLength(env, hash_buffer);
         switch(hashType) {
             case WC_HASH_TYPE_SHA3_224:
-                ret = wc_Sha3_224_Final(sha, hash);
+                if (hashSz < WC_SHA3_224_DIGEST_SIZE) {
+                    ret = BAD_FUNC_ARG;
+                }
+                else {
+                    ret = wc_Sha3_224_Final(sha, hash);
+                }
                 break;
             case WC_HASH_TYPE_SHA3_256:
-                ret = wc_Sha3_256_Final(sha, hash);
+                if (hashSz < WC_SHA3_256_DIGEST_SIZE) {
+                    ret = BAD_FUNC_ARG;
+                }
+                else {
+                    ret = wc_Sha3_256_Final(sha, hash);
+                }
                 break;
             case WC_HASH_TYPE_SHA3_384:
-                ret = wc_Sha3_384_Final(sha, hash);
+                if (hashSz < WC_SHA3_384_DIGEST_SIZE) {
+                    ret = BAD_FUNC_ARG;
+                }
+                else {
+                    ret = wc_Sha3_384_Final(sha, hash);
+                }
                 break;
             case WC_HASH_TYPE_SHA3_512:
-                ret = wc_Sha3_512_Final(sha, hash);
+                if (hashSz < WC_SHA3_512_DIGEST_SIZE) {
+                    ret = BAD_FUNC_ARG;
+                }
+                else {
+                    ret = wc_Sha3_512_Final(sha, hash);
+                }
                 break;
             default:
                 ret = BAD_FUNC_ARG;
@@ -1625,6 +1871,53 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Sha3_native_1final_1internal__
     (void)hash_buffer;
     (void)hashType;
 
+    throwNotCompiledInException(env);
+#endif
+}
+
+JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Sha3_native_1free_1internal
+  (JNIEnv* env, jobject this, jint hashType)
+{
+#ifdef WOLFSSL_SHA3
+    wc_Sha3* sha = NULL;
+
+    sha = (wc_Sha3*) getNativeStruct(env, this);
+    if ((*env)->ExceptionOccurred(env)) {
+        /* getNativeStruct may throw exception, prevent throwing another */
+        return;
+    }
+
+    if (sha != NULL) {
+        switch (hashType) {
+            case WC_HASH_TYPE_SHA3_224:
+                wc_Sha3_224_Free(sha);
+                break;
+            case WC_HASH_TYPE_SHA3_256:
+                wc_Sha3_256_Free(sha);
+                break;
+            case WC_HASH_TYPE_SHA3_384:
+                wc_Sha3_384_Free(sha);
+                break;
+            case WC_HASH_TYPE_SHA3_512:
+                wc_Sha3_512_Free(sha);
+                break;
+            default:
+                break;
+        }
+
+    #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+        !defined(WOLFSSL_NO_FORCE_ZERO)
+        wc_ForceZero(sha, sizeof(wc_Sha3));
+    #else
+        XMEMSET(sha, 0, sizeof(wc_Sha3));
+    #endif
+    }
+
+    LogStr("wc_Sha3_Free(sha=%p)\n", sha);
+#else
+    (void)env;
+    (void)this;
+    (void)hashType;
     throwNotCompiledInException(env);
 #endif
 }

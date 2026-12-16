@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -32,13 +32,24 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Paths;
+import java.security.KeyPairGenerator;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import com.wolfssl.wolfcrypt.FeatureDetect;
+import com.wolfssl.wolfcrypt.Sha;
+import com.wolfssl.wolfcrypt.Sha224;
+import com.wolfssl.wolfcrypt.Sha256;
+import com.wolfssl.wolfcrypt.Sha384;
+import com.wolfssl.wolfcrypt.Sha512;
+import com.wolfssl.wolfcrypt.Sha3;
 import com.wolfssl.wolfcrypt.WolfCrypt;
+import com.wolfssl.wolfcrypt.WolfCryptError;
 import com.wolfssl.wolfcrypt.WolfCryptException;
 
 /**
@@ -105,6 +116,52 @@ public class WolfCryptTest {
         /* Just verify the method doesn't throw, result depends on build */
         boolean enabled = WolfCrypt.Base16Enabled();
         System.out.println("Base16 enabled: " + enabled);
+    }
+
+    @Test
+    public void testGetDigestSize() {
+
+        /* NO_HASH_WRAPPER builds return NOT_COMPILED_IN for all types */
+        try {
+            WolfCrypt.getDigestSize(WolfCrypt.WC_HASH_TYPE_NONE);
+            fail("getDigestSize(WC_HASH_TYPE_NONE) should throw");
+        } catch (WolfCryptException e) {
+            if (e.getError() == WolfCryptError.NOT_COMPILED_IN) {
+                return;
+            }
+        }
+
+        if (FeatureDetect.ShaEnabled()) {
+            assertEquals(Sha.DIGEST_SIZE,
+                WolfCrypt.getDigestSize(WolfCrypt.WC_HASH_TYPE_SHA));
+        }
+        if (FeatureDetect.Sha224Enabled()) {
+            assertEquals(Sha224.DIGEST_SIZE,
+                WolfCrypt.getDigestSize(WolfCrypt.WC_HASH_TYPE_SHA224));
+        }
+        if (FeatureDetect.Sha256Enabled()) {
+            assertEquals(Sha256.DIGEST_SIZE,
+                WolfCrypt.getDigestSize(WolfCrypt.WC_HASH_TYPE_SHA256));
+        }
+        if (FeatureDetect.Sha384Enabled()) {
+            assertEquals(Sha384.DIGEST_SIZE,
+                WolfCrypt.getDigestSize(WolfCrypt.WC_HASH_TYPE_SHA384));
+        }
+        if (FeatureDetect.Sha512Enabled()) {
+            assertEquals(Sha512.DIGEST_SIZE,
+                WolfCrypt.getDigestSize(WolfCrypt.WC_HASH_TYPE_SHA512));
+        }
+        if (FeatureDetect.Sha3Enabled()) {
+            assertEquals(Sha3.DIGEST_SIZE_256,
+                WolfCrypt.getDigestSize(WolfCrypt.WC_HASH_TYPE_SHA3_256));
+        }
+    }
+
+    @Test
+    public void testFipsNotApprovedError() {
+        WolfCryptException e = new WolfCryptException(1);
+        assertEquals(WolfCryptError.WC_FIPS_NOT_APPROVED, e.getError());
+        assertEquals("Operation is not FIPS approved", e.getMessage());
     }
 
     @Test
@@ -539,6 +596,83 @@ public class WolfCryptTest {
         WolfCrypt.certPemToDer(invalidPem);
     }
 
+    /**
+     * Pad a PEM buffer out to the requested total size with newlines. The
+     * PEM block stays parseable, so only the input size limit can reject it.
+     */
+    private static byte[] padPem(byte[] pem, int totalSz) {
+
+        if (totalSz < pem.length) {
+            throw new IllegalArgumentException(
+                "totalSz must be >= PEM length");
+        }
+
+        byte[] padded = new byte[totalSz];
+
+        Arrays.fill(padded, (byte)'\n');
+        System.arraycopy(pem, 0, padded, 0, pem.length);
+
+        return padded;
+    }
+
+    /* Input over the native size limit should be rejected before any large
+     * native buffer is allocated, even though PEM block itself is valid. */
+    @Test
+    public void testCertPemToDerOversizedInput() throws Exception {
+
+        if (!fileExists(clientCertPem)) {
+            System.out.println("Skipping: test file not found");
+            return;
+        }
+
+        /* One byte past the inclusive limit is the first rejected size */
+        int[] tooBig = { 1024 * 1024 + 1, 2 * 1024 * 1024 };
+        for (int size : tooBig) {
+            try {
+                WolfCrypt.certPemToDer(
+                    padPem(readFile(clientCertPem), size));
+                fail("Should reject PEM input of " + size + " bytes");
+
+            } catch (WolfCryptException e) {
+                /* expected */
+            }
+        }
+    }
+
+    @Test
+    public void testKeyPemToDerOversizedInput() throws Exception {
+
+        if (!fileExists(clientKeyPem)) {
+            System.out.println("Skipping: test file not found");
+            return;
+        }
+
+        try {
+            WolfCrypt.keyPemToDer(
+                padPem(readFile(clientKeyPem), 2 * 1024 * 1024), null);
+            fail("Should reject PEM input larger than the size limit");
+
+        } catch (WolfCryptException e) {
+            /* expected */
+        }
+    }
+
+    @Test
+    public void testCertPemToDerAtSizeLimitStillWorks() throws Exception {
+
+        if (!fileExists(clientCertPem) || !fileExists(clientCertDer)) {
+            System.out.println("Skipping: test files not found");
+            return;
+        }
+
+        /* Exactly at the limit, which is inclusive, must still convert */
+        byte[] der = WolfCrypt.certPemToDer(
+            padPem(readFile(clientCertPem), 1024 * 1024));
+
+        assertArrayEquals("DER output should match expected",
+            readFile(clientCertDer), der);
+    }
+
     @Test
     public void testCertPemToDerOutputSmallerThanInput() throws Exception {
 
@@ -576,6 +710,292 @@ public class WolfCryptTest {
                    (der[0] & 0xFF) == 0x30);
     }
 
+    /* AES-256 encrypted PKCS#8 RSA-2048 private key, password below.
+     * This is a test key only, so safe to ship here with password.  */
+    private static final String encKeyPassword = "wolfsslpassword";
+    private static final String encKeyPem =
+        "-----BEGIN ENCRYPTED PRIVATE KEY-----\n" +
+        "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\n" +
+        "-----END ENCRYPTED PRIVATE KEY-----\n";
+
+    /**
+     * Decrypt the embedded key, or return null when the native build lacks
+     * PKCS#8 encryption, PBKDF2, or AES-256-CBC support.
+     */
+    private static byte[] decryptEncKeyPem() throws Exception {
+        try {
+            return WolfCrypt.keyPemToDer(
+                encKeyPem.getBytes("UTF-8"), encKeyPassword);
+
+        } catch (WolfCryptException e) {
+            if (e.getError() == WolfCryptError.NOT_COMPILED_IN) {
+                return null;
+            }
+            throw e;
+        }
+    }
+
+    @Test
+    public void testKeyPemToDerWithPassword() throws Exception {
+
+        byte[] der = decryptEncKeyPem();
+        if (der == null) {
+            System.out.println("Skipping: encrypted PKCS#8 not compiled in");
+            return;
+        }
+
+        assertEquals("DER should start with SEQUENCE tag",
+                     0x30, der[0] & 0xFF);
+    }
+
+    @Test
+    public void testKeyPemToDerWrongPassword() throws Exception {
+
+        /* Confirm the correct password works first, otherwise the negative
+         * case below could pass for the wrong reason */
+        if (decryptEncKeyPem() == null) {
+            System.out.println("Skipping: encrypted PKCS#8 not compiled in");
+            return;
+        }
+
+        try {
+            WolfCrypt.keyPemToDer(
+                encKeyPem.getBytes("UTF-8"), "wrongpassword");
+            fail("Should reject an incorrect password");
+
+        } catch (WolfCryptException e) {
+            /* expected */
+        }
+    }
+
+    @Test
+    public void testEncryptedKeyPemToDerCharArrayPassword() throws Exception {
+
+        byte[] expected = decryptEncKeyPem();
+        if (expected == null) {
+            System.out.println("Skipping: encrypted PKCS#8 not compiled in");
+            return;
+        }
+
+        char[] pass = encKeyPassword.toCharArray();
+        byte[] der = WolfCrypt.encryptedKeyPemToDer(
+            encKeyPem.getBytes("UTF-8"), pass);
+
+        assertArrayEquals("char[] password must match the String path",
+            expected, der);
+        assertArrayEquals("caller's password array must be left intact",
+            encKeyPassword.toCharArray(), pass);
+
+        try {
+            WolfCrypt.encryptedKeyPemToDer(encKeyPem.getBytes("UTF-8"),
+                "wrongpassword".toCharArray());
+            fail("Should reject an incorrect password");
+
+        } catch (WolfCryptException e) {
+            /* expected */
+        }
+    }
+
+    @Test
+    public void testEncryptedKeyPemToDerNullPasswordUnencrypted()
+        throws Exception {
+
+        if (!fileExists(clientKeyPem) || !fileExists(clientKeyDer)) {
+            System.out.println("Skipping: test files not found");
+            return;
+        }
+
+        assertArrayEquals(readFile(clientKeyDer),
+            WolfCrypt.encryptedKeyPemToDer(readFile(clientKeyPem), null));
+    }
+
+    /* AES-256 encrypted PKCS#8 EC P-256 key, password below contains a
+     * supplementary character, which is where standard and JNI modified
+     * UTF-8 differ, and is over the 14 byte FIPS PBKDF2 minimum. This is a
+     * test key only, so safe to ship with password. */
+    private static final String encKeyPasswordUtf8 =
+        "wolfssl\uD83D\uDE00password";
+    private static final String encKeyPemUtf8 =
+        "-----BEGIN ENCRYPTED PRIVATE KEY-----\n" +
+        "MIH0MF8GCSqGSIb3DQEFDTBSMDEGCSqGSIb3DQEFDDAkBBBXcsV2PHPp90Urr4Sa\n" +
+        "RdDjAgIIADAMBggqhkiG9w0CCQUAMB0GCWCGSAFlAwQBKgQQpx+8ZNKWhQjl3lt+\n" +
+        "zZXCXASBkDpeYNwa0ohOScwRIp+AYSzbELNGu0FlmhNrVKztBa2f7s0L+RElUVVQ\n" +
+        "Xw2QLsQw0fXDBnTvH5Z6EdPUXEGYJeFmmCvmfZFDf7aYBvVo1zBUPhDkxpV3pJDy\n" +
+        "Yq6g4x+0Tr9Muno5KWo+UCmmKVhxd8uxRZqKDvjwDpLWKKi0BcR3gL+2hOgPLgsh\n" +
+        "g1CnkdUh9Q==\n" +
+        "-----END ENCRYPTED PRIVATE KEY-----\n";
+
+    @Test
+    public void testKeyPemToDerSupplementaryPasswordParity()
+        throws Exception {
+
+        if (decryptEncKeyPem() == null) {
+            System.out.println("Skipping: encrypted PKCS#8 not compiled in");
+            return;
+        }
+
+        byte[] pem = encKeyPemUtf8.getBytes("UTF-8");
+        byte[] viaString = WolfCrypt.keyPemToDer(pem, encKeyPasswordUtf8);
+        byte[] viaChars = WolfCrypt.encryptedKeyPemToDer(pem,
+            encKeyPasswordUtf8.toCharArray());
+
+        assertEquals("DER should start with SEQUENCE tag", 0x30,
+            viaString[0] & 0xFF);
+        assertArrayEquals("String and char[] encodings must agree", viaString,
+            viaChars);
+    }
+
+    @Test
+    public void testEncryptedKeyPemToDerEmptyPassword() throws Exception {
+
+        if (!fileExists(clientKeyPem) || !fileExists(clientKeyDer)) {
+            System.out.println("Skipping: test files not found");
+            return;
+        }
+
+        /* An empty password is passed through, an unencrypted key ignores it */
+        assertArrayEquals(readFile(clientKeyDer),
+            WolfCrypt.encryptedKeyPemToDer(readFile(clientKeyPem),
+                new char[0]));
+
+        if (decryptEncKeyPem() == null) {
+            return;
+        }
+        try {
+            WolfCrypt.encryptedKeyPemToDer(encKeyPem.getBytes("UTF-8"),
+                new char[0]);
+            fail("Should reject an empty password for an encrypted key");
+
+        } catch (WolfCryptException e) {
+            /* expected */
+        }
+    }
+
+    @Test
+    public void testEncryptedKeyPemToDerRejectsBadPemWithPassword() {
+
+        byte[][] badPems = { null, new byte[0] };
+
+        for (byte[] pem : badPems) {
+            try {
+                WolfCrypt.encryptedKeyPemToDer(pem, "secret".toCharArray());
+                fail("Should reject null or empty PEM");
+
+            } catch (WolfCryptException e) {
+                /* expected */
+            }
+        }
+    }
+
+    @Test
+    public void testKeyPemToDerRejectsOversizedPassword() throws Exception {
+
+        if (decryptEncKeyPem() == null) {
+            System.out.println("Skipping: encrypted PKCS#8 not compiled in");
+            return;
+        }
+
+        /* One char past 64 KB limit */
+        byte[] pem = encKeyPem.getBytes("UTF-8");
+        char[] huge = new char[64 * 1024 + 1];
+        Arrays.fill(huge, 'a');
+
+        try {
+            WolfCrypt.encryptedKeyPemToDer(pem, huge);
+            fail("char[] password over the size limit should be rejected");
+
+        } catch (WolfCryptException e) {
+            assertEquals(WolfCryptError.BAD_FUNC_ARG, e.getError());
+        }
+        try {
+            WolfCrypt.keyPemToDer(pem, new String(huge));
+            fail("String password over the size limit should be rejected");
+
+        } catch (WolfCryptException e) {
+            assertEquals(WolfCryptError.BAD_FUNC_ARG, e.getError());
+        }
+    }
+
+    @Test
+    public void testKeyPemToDerRejectsNulInPassword() throws Exception {
+
+        if (decryptEncKeyPem() == null) {
+            System.out.println("Skipping: encrypted PKCS#8 not compiled in");
+            return;
+        }
+
+        byte[] pem = encKeyPem.getBytes("UTF-8");
+        String nulPass = "wolfssl\u0000password";
+
+        try {
+            WolfCrypt.keyPemToDer(pem, nulPass);
+            fail("String password with NUL should be rejected");
+
+        } catch (WolfCryptException e) {
+            assertEquals(WolfCryptError.BAD_FUNC_ARG, e.getError());
+        }
+        try {
+            WolfCrypt.encryptedKeyPemToDer(pem, nulPass.toCharArray());
+            fail("char[] password with NUL should be rejected");
+
+        } catch (WolfCryptException e) {
+            assertEquals(WolfCryptError.BAD_FUNC_ARG, e.getError());
+        }
+    }
+
+    @Test
+    public void testKeyPemToDerRejectsMalformedPassword() throws Exception {
+
+        if (decryptEncKeyPem() == null) {
+            System.out.println("Skipping: encrypted PKCS#8 not compiled in");
+            return;
+        }
+
+        byte[] pem = encKeyPem.getBytes("UTF-8");
+        /* a lone high surrogate is not valid UTF-16 */
+        char[] lone = { 'w', 'o', 'l', 'f', '\uD83D', 's', 's', 'l' };
+
+        try {
+            WolfCrypt.encryptedKeyPemToDer(pem, lone);
+            fail("char[] password with a lone surrogate should be rejected");
+        } catch (WolfCryptException e) {
+            /* expected */
+        }
+        try {
+            WolfCrypt.keyPemToDer(pem, new String(lone));
+            fail("String password with a lone surrogate should be rejected");
+        } catch (WolfCryptException e) {
+            /* expected */
+        }
+    }
+
     @Test(expected = WolfCryptException.class)
     public void testPubKeyPemToDerNullInput() throws Exception {
         WolfCrypt.pubKeyPemToDer(null);
@@ -590,6 +1010,45 @@ public class WolfCryptTest {
     public void testPubKeyPemToDerInvalidPem() throws Exception {
         byte[] invalidPem = "This is not a valid public key PEM".getBytes();
         WolfCrypt.pubKeyPemToDer(invalidPem);
+    }
+
+    /**
+     * Build a SubjectPublicKeyInfo PEM. No standalone public key PEM ships
+     * under examples/certs, so one is generated here.
+     */
+    private static byte[] generatePubKeyPem() throws Exception {
+
+        KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
+        kpg.initialize(2048);
+        byte[] spki = kpg.generateKeyPair().getPublic().getEncoded();
+
+        StringBuilder sb = new StringBuilder("-----BEGIN PUBLIC KEY-----\n");
+        String b64 = Base64.getEncoder().encodeToString(spki);
+        for (int i = 0; i < b64.length(); i += 64) {
+            sb.append(b64, i, Math.min(i + 64, b64.length())).append('\n');
+        }
+        sb.append("-----END PUBLIC KEY-----\n");
+
+        return sb.toString().getBytes("UTF-8");
+    }
+
+    @Test(expected = WolfCryptException.class)
+    public void testPubKeyPemToDerOversizedInput() throws Exception {
+        WolfCrypt.pubKeyPemToDer(
+            padPem(generatePubKeyPem(), 2 * 1024 * 1024));
+    }
+
+    @Test
+    public void testPubKeyPemToDerAtSizeLimitStillWorks() throws Exception {
+
+        byte[] pem = generatePubKeyPem();
+        byte[] expectedDer = WolfCrypt.pubKeyPemToDer(pem);
+
+        /* Exactly at the limit, which is inclusive, must still convert */
+        byte[] der = WolfCrypt.pubKeyPemToDer(padPem(pem, 1024 * 1024));
+
+        assertArrayEquals("DER output should match unpadded conversion",
+            expectedDer, der);
     }
 
     @Test
@@ -813,7 +1272,8 @@ public class WolfCryptTest {
             });
         }
 
-        latch.await();
+        assertTrue("timed out waiting for threads to finish",
+            latch.await(120, TimeUnit.SECONDS));
         executor.shutdown();
 
         assertEquals("No thread failures should occur", 0, failures.get());
@@ -858,7 +1318,8 @@ public class WolfCryptTest {
             });
         }
 
-        latch.await();
+        assertTrue("timed out waiting for threads to finish",
+            latch.await(120, TimeUnit.SECONDS));
         executor.shutdown();
 
         assertEquals("No thread failures should occur", 0, failures.get());
@@ -973,7 +1434,8 @@ public class WolfCryptTest {
             });
         }
 
-        latch.await();
+        assertTrue("timed out waiting for threads to finish",
+            latch.await(120, TimeUnit.SECONDS));
         executor.shutdown();
 
         assertEquals("No thread failures should occur", 0, failures.get());

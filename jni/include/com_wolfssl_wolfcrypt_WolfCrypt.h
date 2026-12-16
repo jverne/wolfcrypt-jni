@@ -29,6 +29,8 @@ extern "C" {
 #define com_wolfssl_wolfcrypt_WolfCrypt_SIZE_OF_1024_BITS 128L
 #undef com_wolfssl_wolfcrypt_WolfCrypt_SIZE_OF_2048_BITS
 #define com_wolfssl_wolfcrypt_WolfCrypt_SIZE_OF_2048_BITS 256L
+#undef com_wolfssl_wolfcrypt_WolfCrypt_MAX_PEM_PASSWORD_SIZE
+#define com_wolfssl_wolfcrypt_WolfCrypt_MAX_PEM_PASSWORD_SIZE 65536L
 #undef com_wolfssl_wolfcrypt_WolfCrypt_SSL_FILETYPE_PEM
 #define com_wolfssl_wolfcrypt_WolfCrypt_SSL_FILETYPE_PEM 1L
 #undef com_wolfssl_wolfcrypt_WolfCrypt_SSL_FILETYPE_ASN1
@@ -159,6 +161,22 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_WolfCrypt_getWC_1HASH_1TYPE_1S
 
 /*
  * Class:     com_wolfssl_wolfcrypt_WolfCrypt
+ * Method:    getWC_HASH_TYPE_SHAKE128
+ * Signature: ()I
+ */
+JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_WolfCrypt_getWC_1HASH_1TYPE_1SHAKE128
+  (JNIEnv *, jclass);
+
+/*
+ * Class:     com_wolfssl_wolfcrypt_WolfCrypt
+ * Method:    getWC_HASH_TYPE_SHAKE256
+ * Signature: ()I
+ */
+JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_WolfCrypt_getWC_1HASH_1TYPE_1SHAKE256
+  (JNIEnv *, jclass);
+
+/*
+ * Class:     com_wolfssl_wolfcrypt_WolfCrypt
  * Method:    wcBase16Encode
  * Signature: ([B)[B
  */
@@ -176,10 +194,10 @@ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_wolfcrypt_WolfCrypt_wcBase16Decode
 /*
  * Class:     com_wolfssl_wolfcrypt_WolfCrypt
  * Method:    wcKeyPemToDer
- * Signature: ([BLjava/lang/String;)[B
+ * Signature: ([B[B)[B
  */
 JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_wolfcrypt_WolfCrypt_wcKeyPemToDer
-  (JNIEnv *, jclass, jbyteArray, jstring);
+  (JNIEnv *, jclass, jbyteArray, jbyteArray);
 
 /*
  * Class:     com_wolfssl_wolfcrypt_WolfCrypt
@@ -203,6 +221,14 @@ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_wolfcrypt_WolfCrypt_wcPubKeyPemToD
  * Signature: (I)V
  */
 JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_WolfCrypt_nativeSetIOTimeout
+  (JNIEnv *, jclass, jint);
+
+/*
+ * Class:     com_wolfssl_wolfcrypt_WolfCrypt
+ * Method:    wcHashGetDigestSize
+ * Signature: (I)I
+ */
+JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_WolfCrypt_wcHashGetDigestSize
   (JNIEnv *, jclass, jint);
 
 /*

@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -25,6 +25,16 @@ import java.nio.ByteBuffer;
 
 /**
  * Wrapper for the native WolfCrypt AES implementation.
+ *
+ * <p>Operates in AES-CBC mode. As with native wc_AesCbcEncrypt() and
+ * wc_AesCbcDecrypt(), the length passed to update() must be a multiple of
+ * {@link #BLOCK_SIZE}. Native wolfCrypt always rejects other lengths when
+ * decrypting. When encrypting it rejects them only when built with
+ * WOLFSSL_AES_CBC_LENGTH_CHECKS, otherwise it processes whole blocks only,
+ * and output bytes past the last whole block are not written, although
+ * update() still returns the full length. Pad input with
+ * {@link BlockCipher#padPKCS7(byte[], int)} or buffer partial blocks before
+ * calling update().</p>
  *
  * @author wolfSSL Inc.
  */
@@ -51,12 +61,18 @@ public class Aes extends BlockCipher {
      * NativeStruct.java. We wrap calls to these below in order to
      * synchronize access to native pointer between threads */
     private native long mallocNativeStruct_internal() throws OutOfMemoryError;
+    private native void wc_AesFree();
     private native void native_set_key_internal(byte[] key, byte[] iv,
         int opmode);
     private native int native_update_internal(int opmode, byte[] input,
         int offset, int length, byte[] output, int outputOffset);
     private native int native_update_internal(int opmode, ByteBuffer input,
         int offset, int length, ByteBuffer output, int outputOffset);
+
+    @Override
+    protected void nativeFree() {
+        wc_AesFree();
+    }
 
     /**
      * Malloc native JNI AES structure

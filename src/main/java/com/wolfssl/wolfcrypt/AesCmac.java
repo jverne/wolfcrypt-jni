@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -36,6 +36,9 @@ public class AesCmac extends NativeStruct {
 
     /** Stored key for reset functionality */
     private byte[] key = null;
+
+    /** True once doFinal() has freed the native context, until re-keyed */
+    private boolean finalized = false;
 
     /** Lock around object state */
     protected final Object stateLock = new Object();
@@ -109,8 +112,10 @@ public class AesCmac extends NativeStruct {
             synchronized (pointerLock) {
                 wc_CmacSetKey(key);
             }
+            this.finalized = false;
 
-            /* Store key for reset functionality */
+            /* Store key for reset, zeroize any prior key clone */
+            zeroizeKey();
             this.key = new byte[key.length];
             System.arraycopy(key, 0, this.key, 0, key.length);
 
@@ -129,7 +134,7 @@ public class AesCmac extends NativeStruct {
     public synchronized void update(byte data)
         throws WolfCryptException, IllegalStateException {
 
-        throwIfKeyNotLoaded();
+        checkKeyAndRekeyIfFinalized();
 
         synchronized (pointerLock) {
             wc_CmacUpdate(data);
@@ -147,7 +152,7 @@ public class AesCmac extends NativeStruct {
     public synchronized void update(byte[] data)
         throws WolfCryptException, IllegalStateException {
 
-        throwIfKeyNotLoaded();
+        checkKeyAndRekeyIfFinalized();
 
         synchronized (pointerLock) {
             wc_CmacUpdate(data, 0, data.length);
@@ -167,7 +172,7 @@ public class AesCmac extends NativeStruct {
     public synchronized void update(byte[] data, int offset, int length)
         throws WolfCryptException, IllegalStateException {
 
-        throwIfKeyNotLoaded();
+        checkKeyAndRekeyIfFinalized();
 
         synchronized (pointerLock) {
             wc_CmacUpdate(data, offset, length);
@@ -188,7 +193,7 @@ public class AesCmac extends NativeStruct {
         int offset = data.position();
         int length = data.remaining();
 
-        throwIfKeyNotLoaded();
+        checkKeyAndRekeyIfFinalized();
 
         synchronized (pointerLock) {
             wc_CmacUpdate(data, offset, length);
@@ -200,6 +205,9 @@ public class AesCmac extends NativeStruct {
     /**
      * Calculate final AES-CMAC
      *
+     * The object can then be reused, it is re-keyed with the stored key on
+     * the next update() or doFinal().
+     *
      * @return AES-CMAC result as byte array
      *
      * @throws WolfCryptException if native operation fails
@@ -208,15 +216,20 @@ public class AesCmac extends NativeStruct {
     public synchronized byte[] doFinal()
         throws WolfCryptException, IllegalStateException {
 
-        throwIfKeyNotLoaded();
+        checkKeyAndRekeyIfFinalized();
 
         synchronized (pointerLock) {
+            /* wc_CmacFinal() frees the native context, even on error */
+            this.finalized = true;
             return wc_CmacFinal();
         }
     }
 
     /**
      * Calculate final AES-CMAC after processing additional supplied data
+     *
+     * The object can then be reused, it is re-keyed with the stored key on
+     * the next update() or doFinal().
      *
      * @param data input data to update AES-CMAC with
      *
@@ -232,9 +245,7 @@ public class AesCmac extends NativeStruct {
 
         update(data);
 
-        synchronized (pointerLock) {
-            return wc_CmacFinal();
-        }
+        return doFinal();
     }
 
     /**
@@ -257,6 +268,7 @@ public class AesCmac extends NativeStruct {
                 /* Re-set the key using the existing stored key */
                 wc_CmacSetKey(key);
             }
+            this.finalized = false;
         }
     }
 
@@ -336,13 +348,21 @@ public class AesCmac extends NativeStruct {
      *
      * @return true if verification succeeds, false otherwise
      *
-     * @throws WolfCryptException if native operation fails
+     * @throws WolfCryptException if the native operation fails for any
+     *         reason other than MAC comparison mismatch
      */
     public static synchronized boolean verify(byte[] mac, byte[] data,
         byte[] key) throws WolfCryptException {
 
         int ret = wc_AesCmacVerify(mac, mac.length, data, data.length,
-                                   key, key.length);
+            key, key.length);
+
+        /* Native returns MAC_CMP_FAILED_E for a MAC mismatch, wolfSSL
+         * versions before 5.9.2 return 1 */
+        if ((ret != 0) && (ret != 1) &&
+            (ret != WolfCryptError.MAC_CMP_FAILED_E.getCode())) {
+            throw new WolfCryptException(ret);
+        }
 
         return (ret == 0);
     }
@@ -350,6 +370,25 @@ public class AesCmac extends NativeStruct {
     private void throwIfKeyNotLoaded() throws IllegalStateException {
         if (state != WolfCryptState.READY) {
             throw new IllegalStateException("No key available");
+        }
+    }
+
+    /**
+     * Throw if no key is loaded, then re-key the native context with the
+     * stored key if doFinal() freed it.
+     */
+    private void checkKeyAndRekeyIfFinalized()
+        throws WolfCryptException, IllegalStateException {
+
+        synchronized (stateLock) {
+            throwIfKeyNotLoaded();
+
+            if (this.finalized) {
+                synchronized (pointerLock) {
+                    wc_CmacSetKey(this.key);
+                }
+                this.finalized = false;
+            }
         }
     }
 

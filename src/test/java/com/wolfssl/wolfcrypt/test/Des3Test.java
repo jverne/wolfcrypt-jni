@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -29,6 +29,7 @@ import java.util.Iterator;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.nio.ByteBuffer;
 
@@ -78,7 +79,7 @@ public class Des3Test {
     };
 
     @BeforeClass
-    public static void checkAvailability() {
+    public static void testPrintClassName() {
         System.out.println("JNI Des3 Class");
     }
 
@@ -96,6 +97,48 @@ public class Des3Test {
         } catch (WolfCryptException e) {
             /* expected */
         }
+    }
+
+    @Test
+    public void checkSetKeyParams() {
+        byte[] key = Util.h2b(
+            "e61a38548694f1fd8cef251c518cc70bb613751c1ce52aa8");
+        byte[] iv = Util.h2b("48a8ceb8551fd4ad");
+
+        Des3 des = new Des3();
+
+        /* wc_Des3_SetKey reads full 24 byte key, reject a short/long key */
+        try {
+            des.setKey(new byte[1], iv, Des3.ENCRYPT_MODE);
+            fail("undersized key should be rejected.");
+        } catch (WolfCryptException e) {
+            /* test must throw */
+        }
+
+        try {
+            des.setKey(new byte[Des3.KEY_SIZE + 1], iv, Des3.ENCRYPT_MODE);
+            fail("oversized key should be rejected.");
+        } catch (WolfCryptException e) {
+            /* test must throw */
+        }
+
+        /* IV is optional, but non-null iv must be the block size */
+        try {
+            des.setKey(key, new byte[1], Des3.ENCRYPT_MODE);
+            fail("undersized iv should be rejected.");
+        } catch (WolfCryptException e) {
+            /* test must throw */
+        }
+
+        try {
+            des.setKey(key, new byte[Des3.BLOCK_SIZE + 1], Des3.ENCRYPT_MODE);
+            fail("oversized iv should be rejected.");
+        } catch (WolfCryptException e) {
+            /* test must throw */
+        }
+
+        des.setKey(key, iv, Des3.ENCRYPT_MODE);
+        des.releaseNativeStruct();
     }
 
     @Test(expected=ShortBufferException.class)
@@ -254,6 +297,42 @@ public class Des3Test {
     }
 
     @Test
+    public void updateWithInvalidLengthShouldThrow() {
+
+        byte[] key = Util.h2b("e61a38548694f1fd8cef251c518" +
+                              "cc70bb613751c1ce52aa8");
+        byte[] iv = Util.h2b("48a8ceb8551fd4ad");
+
+        Des3 enc = new Des3();
+        enc.setKey(key, iv, Des3.ENCRYPT_MODE);
+
+        byte[] in = new byte[Des3.BLOCK_SIZE];
+
+        try {
+            enc.update(null, 0, Des3.BLOCK_SIZE);
+            fail("null input should throw");
+        } catch (WolfCryptException e) {
+            /* expected */
+        }
+
+        try {
+            enc.update(in, 0, -1);
+            fail("negative length should throw");
+        } catch (WolfCryptException e) {
+            /* expected */
+        }
+
+        try {
+            enc.update(in, Des3.BLOCK_SIZE, Des3.BLOCK_SIZE);
+            fail("offset plus length beyond input should throw");
+        } catch (WolfCryptException e) {
+            /* expected */
+        }
+
+        enc.releaseNativeStruct();
+    }
+
+    @Test
     public void reuseObject() {
 
         byte[] key = Util.h2b("e61a38548694f1fd8cef251c518" +
@@ -362,7 +441,9 @@ public class Des3Test {
         }
 
         /* wait for all threads to complete */
-        latch.await();
+        assertTrue("timed out waiting for threads to finish",
+            latch.await(120, TimeUnit.SECONDS));
+        service.shutdown();
 
         /* compare all digests, all should be the same across threads */
         Iterator<Integer> listIterator = results.iterator();

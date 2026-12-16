@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -37,6 +37,7 @@ import java.security.AlgorithmParameterGenerator;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.InvalidAlgorithmParameterException;
+import java.security.InvalidParameterException;
 import java.security.NoSuchProviderException;
 import java.security.NoSuchAlgorithmException;
 import java.security.spec.AlgorithmParameterSpec;
@@ -45,6 +46,7 @@ import javax.crypto.spec.DHGenParameterSpec;
 import javax.crypto.spec.DHParameterSpec;
 
 import com.wolfssl.wolfcrypt.Fips;
+import com.wolfssl.wolfcrypt.FeatureDetect;
 import com.wolfssl.provider.jce.WolfCryptProvider;
 import com.wolfssl.wolfcrypt.test.TimedTestWatcher;
 
@@ -78,9 +80,11 @@ public class WolfCryptAlgorithmParameterGeneratorTest {
 
         AlgorithmParameterGenerator paramGen;
 
-        /* DH should be available */
-        paramGen = AlgorithmParameterGenerator.getInstance("DH", "wolfJCE");
-        assertNotNull(paramGen);
+        /* DH should be available, unless not compiled into native wolfSSL */
+        if (FeatureDetect.DhEnabled()) {
+            paramGen = AlgorithmParameterGenerator.getInstance("DH", "wolfJCE");
+            assertNotNull(paramGen);
+        }
 
         /* Getting a garbage algorithm should throw an exception */
         try {
@@ -99,6 +103,11 @@ public class WolfCryptAlgorithmParameterGeneratorTest {
     public void testDHParameterGenerationFFDHESizes()
         throws NoSuchProviderException, NoSuchAlgorithmException,
                Exception {
+
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
 
         /* Test standard FFDHE sizes: 2048, 3072, 4096, 6144, 8192 */
         int[] ffdheSizes = { 2048, 3072, 4096, 6144, 8192 };
@@ -143,6 +152,11 @@ public class WolfCryptAlgorithmParameterGeneratorTest {
         throws NoSuchProviderException, NoSuchAlgorithmException,
                Exception {
 
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
+
         /* Test standard FFDHE sizes with SecureRandom */
         int[] ffdheSizes = { 2048, 3072, 4096, 6144, 8192 };
 
@@ -181,13 +195,82 @@ public class WolfCryptAlgorithmParameterGeneratorTest {
     }
 
     @Test
+    public void testDHParameterGenerationUnsupportedSizesFIPS()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               Exception {
+
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
+
+        /* In FIPS mode, sizes without a pre-computed FFDHE group must be
+         * rejected at init() time, before reaching native
+         * wc_DhGenerateParams() */
+        if (!Fips.enabled) {
+            return;
+        }
+
+        int[] unsupportedSizes = { 512, 768, 832, 1024, 1536 };
+
+        for (int size : unsupportedSizes) {
+            AlgorithmParameterGenerator paramGen =
+                AlgorithmParameterGenerator.getInstance("DH", "wolfJCE");
+            assertNotNull(paramGen);
+
+            try {
+                paramGen.init(size);
+                fail("AlgorithmParameterGenerator.init should throw " +
+                     "InvalidParameterException for " + size + "-bit " +
+                     "size in FIPS mode");
+            } catch (InvalidParameterException e) {
+                /* expected */
+            }
+        }
+    }
+
+    @Test
+    public void testDHParameterGenerationNonPositiveSizes()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               Exception {
+
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
+
+        /* Non-positive sizes must be rejected at init() time in all
+         * modes */
+        int[] invalidSizes = { 0, -1, -2048 };
+
+        for (int size : invalidSizes) {
+            AlgorithmParameterGenerator paramGen =
+                AlgorithmParameterGenerator.getInstance("DH", "wolfJCE");
+            assertNotNull(paramGen);
+
+            try {
+                paramGen.init(size);
+                fail("AlgorithmParameterGenerator.init should throw " +
+                     "InvalidParameterException for " + size + "-bit size");
+            } catch (InvalidParameterException e) {
+                /* expected */
+            }
+        }
+    }
+
+    @Test
     public void testDHParameterGenerationNonStandardSizes()
         throws NoSuchProviderException, NoSuchAlgorithmException,
                Exception {
 
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
+
         /* Test non-standard sizes (requires dynamic generation).
-         * Skip in FIPS mode as FIPS 186-4 only allows 1024, 2048,
-         * and 3072-bit DH parameter generation */
+         * Skip in FIPS mode, non-FFDHE sizes are rejected at init()
+         * time (covered by testDHParameterGenerationUnsupportedSizesFIPS) */
         if (Fips.enabled) {
             return;
         }
@@ -217,13 +300,13 @@ public class WolfCryptAlgorithmParameterGeneratorTest {
                     spec.getP().bitLength() <= size + 8);
             }
             catch (RuntimeException e) {
-                /* Dynamic parameter generation may not be supported for all
-                 * sizes, especially in FIPS builds or when wolfSSL enforces
-                 * minimum parameter sizes. Prime generation for non-standard
-                 * sizes may also fail on resource-constrained devices like
-                 * Android. Skip if generation fails. */
+                /* Native only accepts sizes other than 1024, 2048 and 3072
+                 * when built with WOLFSSL_NO_DH186. Prime generation for
+                 * non-standard sizes may also fail on resource-constrained
+                 * devices like Android. Skip if generation fails. */
                 if (e.getMessage() != null &&
-                    (e.getMessage().contains("Bad function argument") ||
+                    ((size != 1024 &&
+                      e.getMessage().contains("Bad function argument")) ||
                      e.getMessage().contains("prime generation failure"))) {
                     continue;
                 }
@@ -236,6 +319,11 @@ public class WolfCryptAlgorithmParameterGeneratorTest {
     public void testDHParameterGenerationDefaultSize()
         throws NoSuchProviderException, NoSuchAlgorithmException,
                Exception {
+
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
 
         /* Test that default size is 2048 bits when no size is specified */
         AlgorithmParameterGenerator paramGen =
@@ -253,6 +341,11 @@ public class WolfCryptAlgorithmParameterGeneratorTest {
     @Test
     public void testDHParameterGenerationWithDHGenParameterSpec()
         throws NoSuchProviderException, NoSuchAlgorithmException, Exception {
+
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
 
         /* Test that DHGenParameterSpec is supported and properly sets
          * both prime size and exponent size */
@@ -280,6 +373,11 @@ public class WolfCryptAlgorithmParameterGeneratorTest {
     public void testDHParameterGenerationWithInvalidAlgorithmParameterSpec()
         throws NoSuchProviderException, NoSuchAlgorithmException {
 
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
+
         /* Test that non-DHGenParameterSpec AlgorithmParameterSpec is
          * rejected */
         AlgorithmParameterGenerator paramGen =
@@ -304,6 +402,11 @@ public class WolfCryptAlgorithmParameterGeneratorTest {
     @Test
     public void testDHParameterGenerationWithDHGenParameterSpecMultipleSizes()
         throws NoSuchProviderException, NoSuchAlgorithmException, Exception {
+
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
 
         /* Test DHGenParameterSpec with various FFDHE sizes and
          * exponent sizes */
@@ -358,6 +461,11 @@ public class WolfCryptAlgorithmParameterGeneratorTest {
     public void testDHParameterGenerationWithDHGenParameterSpecNullRandom()
         throws NoSuchProviderException, NoSuchAlgorithmException, Exception {
 
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
+
         /* Test that DHGenParameterSpec works with null SecureRandom
          * (should use default) */
         AlgorithmParameterGenerator paramGen =
@@ -377,8 +485,58 @@ public class WolfCryptAlgorithmParameterGeneratorTest {
     }
 
     @Test
+    public void testDHParameterGenerationWithDHGenParameterSpecInvalidSize()
+        throws NoSuchProviderException, NoSuchAlgorithmException {
+
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
+
+        /* Unsupported prime sizes in DHGenParameterSpec should be rejected
+         * at init() time */
+        AlgorithmParameterGenerator paramGen =
+            AlgorithmParameterGenerator.getInstance("DH", "wolfJCE");
+        assertNotNull(paramGen);
+
+        /* Non-positive prime size rejected in all modes */
+        try {
+            DHGenParameterSpec genSpec = new DHGenParameterSpec(0, 0);
+            paramGen.init(genSpec, rand);
+
+            fail("AlgorithmParameterGenerator.init should throw " +
+                 "InvalidAlgorithmParameterException for 0-bit " +
+                 "prime size");
+
+        } catch (InvalidAlgorithmParameterException e) {
+            /* expected */
+        }
+
+        /* In FIPS mode, sizes without an FFDHE group rejected at init() */
+        if (Fips.enabled) {
+            try {
+                DHGenParameterSpec genSpec =
+                    new DHGenParameterSpec(1536, 256);
+                paramGen.init(genSpec, rand);
+
+                fail("AlgorithmParameterGenerator.init should throw " +
+                     "InvalidAlgorithmParameterException for 1536-bit " +
+                     "prime size in FIPS mode");
+
+            } catch (InvalidAlgorithmParameterException e) {
+                /* expected */
+            }
+        }
+    }
+
+    @Test
     public void testDHParameterGenerationWithDHGenParameterSpecNullSpec()
         throws NoSuchProviderException, NoSuchAlgorithmException {
+
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
 
         /* Test that null DHGenParameterSpec is rejected */
         AlgorithmParameterGenerator paramGen =
@@ -397,6 +555,11 @@ public class WolfCryptAlgorithmParameterGeneratorTest {
     @Test
     public void testDHParameterGenerationInteropWithSunJCE()
         throws Exception {
+
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
 
         /* Test interoperability with SunJCE provider.
          * Generate parameters with wolfJCE and verify they work with
@@ -436,6 +599,11 @@ public class WolfCryptAlgorithmParameterGeneratorTest {
     @Test
     public void testDHParametersFromWolfJCEMatchStandardProvider()
         throws Exception {
+
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
 
         /* Generate params with both providers and verify format
          * compatibility */
@@ -481,6 +649,11 @@ public class WolfCryptAlgorithmParameterGeneratorTest {
         throws NoSuchProviderException, NoSuchAlgorithmException,
                Exception {
 
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
+
         /* For FFDHE standard sizes, parameters should be deterministic
          * (same size should produce same p and g) */
         AlgorithmParameterGenerator paramGen1 =
@@ -507,6 +680,11 @@ public class WolfCryptAlgorithmParameterGeneratorTest {
     @Test
     public void testDHGenParameterSpecInteropWithSunJCE()
         throws Exception {
+
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
 
         /* Test that our DHGenParameterSpec behavior matches SunJCE.
          * Both should accept DHGenParameterSpec and generate parameters

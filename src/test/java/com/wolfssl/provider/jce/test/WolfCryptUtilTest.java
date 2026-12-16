@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -31,17 +31,31 @@ import org.junit.runner.Description;
 import org.junit.BeforeClass;
 import org.junit.AfterClass;
 
+import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.File;
+import java.math.BigInteger;
 import java.security.Security;
 import java.util.Arrays;
+import java.util.Locale;
+import java.security.Key;
 import java.security.Provider;
 import java.security.KeyStore;
+import java.security.UnrecoverableKeyException;
+import java.security.cert.Certificate;
+import java.security.KeyPairGenerator;
+import java.security.PublicKey;
+import java.security.NoSuchAlgorithmException;
+import java.security.interfaces.ECPublicKey;
+import java.security.spec.ECGenParameterSpec;
+import javax.crypto.spec.DHParameterSpec;
 import com.wolfssl.provider.jce.WolfCryptProvider;
 import com.wolfssl.provider.jce.WolfCryptUtil;
+import com.wolfssl.provider.jce.WolfCryptECParameterSpec;
 import com.wolfssl.wolfcrypt.Fips;
 import com.wolfssl.wolfcrypt.test.TimedTestWatcher;
 
@@ -65,6 +79,16 @@ public class WolfCryptUtilTest {
     private static String origMapJksToWks = null;
     private static String origMapPkcs12ToWks = null;
     private static String origIterationCount = null;
+
+    /* Minimum size for the large KeyStore fixtures, asserted so these
+     * tests keep covering conversion of multi hundred kB KeyStores */
+    private static final int LARGE_KEYSTORE_MIN_SIZE = 512 * 1024;
+
+    /* Chain length and entry count for buildLargeKeyStore(). Chain stays
+     * well under the WKS default max of 100 so a lower
+     * wolfjce.wks.maxCertChainLength does not fail these tests early. */
+    private static final int TEST_CHAIN_LENGTH = 50;
+    private static final int TEST_ENTRY_COUNT = 10;
 
     @Rule(order = Integer.MIN_VALUE)
     public TestRule testWatcher = TimedTestWatcher.create();
@@ -128,6 +152,31 @@ public class WolfCryptUtilTest {
     }
 
     /**
+     * Helper method to load a KeyStore file into a byte array
+     * @param path Path to the KeyStore file
+     * @return byte array containing the KeyStore data
+     * @throws Exception if file cannot be read
+     */
+    private static synchronized byte[] loadKeyStoreBytes(String path)
+        throws Exception {
+
+        int bytesRead;
+        byte[] buffer = new byte[1024];
+        FileInputStream fis = new FileInputStream(path);
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+
+        try {
+            while ((bytesRead = fis.read(buffer)) != -1) {
+                baos.write(buffer, 0, bytesRead);
+            }
+        } finally {
+            fis.close();
+        }
+
+        return baos.toByteArray();
+    }
+
+    /**
      * Helper method to load a KeyStore file into a ByteArrayInputStream
      * @param path Path to the KeyStore file
      * @return ByteArrayInputStream containing the KeyStore data
@@ -136,17 +185,49 @@ public class WolfCryptUtilTest {
     private static synchronized ByteArrayInputStream loadKeyStoreFile(
         String path) throws Exception {
 
-        FileInputStream fis = new FileInputStream(path);
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        return new ByteArrayInputStream(loadKeyStoreBytes(path));
+    }
 
-        byte[] buffer = new byte[1024];
-        int bytesRead;
-        while ((bytesRead = fis.read(buffer)) != -1) {
-            baos.write(buffer, 0, bytesRead);
+    /**
+     * Helper method to build a large KeyStore from repeated server.jks
+     * entries, at least LARGE_KEYSTORE_MIN_SIZE bytes when stored.
+     *
+     * @param type KeyStore type to create ("JKS" or "WKS")
+     * @return byte array holding the stored KeyStore
+     * @throws Exception on error building KeyStore
+     */
+    private static byte[] buildLargeKeyStore(String type) throws Exception {
+
+        KeyStore src = KeyStore.getInstance("JKS");
+        FileInputStream fis = new FileInputStream(TEST_JKS_PATH);
+        try {
+            src.load(fis, PASSWORD);
+        } finally {
+            fis.close();
         }
-        fis.close();
 
-        return new ByteArrayInputStream(baos.toByteArray());
+        Key key = src.getKey(TEST_ALIAS, PASSWORD);
+        Certificate[] chain = src.getCertificateChain(TEST_ALIAS);
+
+        Certificate[] bigChain = new Certificate[TEST_CHAIN_LENGTH];
+        for (int i = 0; i < bigChain.length; i++) {
+            bigChain[i] = chain[i % chain.length];
+        }
+
+        KeyStore big;
+        if (type.equals("WKS")) {
+            big = KeyStore.getInstance("WKS", WKS_PROVIDER);
+        } else {
+            big = KeyStore.getInstance(type);
+        }
+        big.load(null, PASSWORD);
+        for (int i = 0; i < TEST_ENTRY_COUNT; i++) {
+            big.setKeyEntry(TEST_ALIAS + i, key, PASSWORD, bigChain);
+        }
+
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        big.store(baos, PASSWORD);
+        return baos.toByteArray();
     }
 
     /**
@@ -427,7 +508,8 @@ public class WolfCryptUtilTest {
     }
 
     /**
-     * Test converting WKS to WKS (should return same InputStream)
+     * Test converting WKS to a newly serialized WKS InputStream while
+     * preserving all entries
      */
     @Test
     public void testConvertWksToWks() throws Exception {
@@ -496,6 +578,138 @@ public class WolfCryptUtilTest {
                   wksStore.size() > 0);
     }
 
+    /**
+     * Test converting a JKS KeyStore larger than 512kB supplied through
+     * a mark-limited BufferedInputStream.
+     */
+    @Test
+    public void testConvertLargeJksToWksFromBufferedStream()
+        throws Exception {
+        assumeTestFileExists(TEST_JKS_PATH);
+
+        byte[] jksBytes = buildLargeKeyStore("JKS");
+        assertTrue("Test KeyStore should be large",
+            jksBytes.length > LARGE_KEYSTORE_MIN_SIZE);
+
+        InputStream wksStream = WolfCryptUtil.convertKeyStoreToWKS(
+            new BufferedInputStream(new ByteArrayInputStream(jksBytes)),
+            PASSWORD, PASSWORD, true);
+
+        KeyStore wksStore = KeyStore.getInstance("WKS", WKS_PROVIDER);
+        wksStore.load(wksStream, PASSWORD);
+
+        assertEquals("All entries should be converted",
+            TEST_ENTRY_COUNT, wksStore.size());
+        assertNotNull("Private key should exist",
+            wksStore.getKey(TEST_ALIAS + "0", PASSWORD));
+        assertEquals("Certificate chain length should be preserved",
+            TEST_CHAIN_LENGTH,
+            wksStore.getCertificateChain(TEST_ALIAS + "0").length);
+    }
+
+    /**
+     * Test converting a WKS KeyStore larger than 512kB supplied through
+     * a mark-limited BufferedInputStream.
+     */
+    @Test
+    public void testConvertLargeWksToWksFromBufferedStream()
+        throws Exception {
+        assumeTestFileExists(TEST_JKS_PATH);
+
+        byte[] wksBytes = buildLargeKeyStore("WKS");
+        assertTrue("Test KeyStore should be large",
+            wksBytes.length > LARGE_KEYSTORE_MIN_SIZE);
+
+        InputStream wksStream = WolfCryptUtil.convertKeyStoreToWKS(
+            new BufferedInputStream(new ByteArrayInputStream(wksBytes)),
+            PASSWORD, PASSWORD, true);
+
+        KeyStore wksStore = KeyStore.getInstance("WKS", WKS_PROVIDER);
+        wksStore.load(wksStream, PASSWORD);
+
+        assertEquals("All entries should be converted",
+            TEST_ENTRY_COUNT, wksStore.size());
+    }
+
+    /**
+     * Test that a valid KeyStore opened with the wrong password reports
+     * the password problem rather than a format detection failure.
+     */
+    @Test
+    public void testConvertWrongPasswordReportsPasswordError()
+        throws Exception {
+
+        char[] wrongPassword = "wrongPasswordNotTheRealOne".toCharArray();
+
+        String[] paths = { TEST_P12_PATH, TEST_JKS_PATH };
+
+        for (String path : paths) {
+            /* Skip just this path, not the whole method */
+            if (!new File(path).exists()) {
+                continue;
+            }
+
+            try {
+                WolfCryptUtil.convertKeyStoreToWKS(loadKeyStoreFile(path),
+                    wrongPassword, PASSWORD, true);
+                fail("Conversion should fail with wrong password: " + path);
+
+            } catch (IOException e) {
+                assertFalse("Wrong password for " + path + " should not be " +
+                    "reported as a format error: " + e.getMessage(),
+                    e.getMessage().contains("neither WKS, JKS nor PKCS12"));
+
+                assertTrue("Expected UnrecoverableKeyException cause for " +
+                    path + ", got: " + e.getCause(),
+                    e.getCause() instanceof UnrecoverableKeyException);
+            }
+        }
+    }
+
+    /**
+     * Test converting a PKCS12 KeyStore supplied through a mark-limited
+     * BufferedInputStream, covering the third detection branch.
+     */
+    @Test
+    public void testConvertP12FromBufferedStream() throws Exception {
+        assumeTestFileExists(TEST_P12_PATH);
+
+        byte[] p12Bytes = loadKeyStoreBytes(TEST_P12_PATH);
+
+        InputStream wksStream = WolfCryptUtil.convertKeyStoreToWKS(
+            new BufferedInputStream(new ByteArrayInputStream(p12Bytes)),
+            PASSWORD, PASSWORD, true);
+
+        KeyStore wksStore = KeyStore.getInstance("WKS", WKS_PROVIDER);
+        wksStore.load(wksStream, PASSWORD);
+
+        assertTrue("RSA key entry should exist",
+            wksStore.isKeyEntry("client"));
+        assertNotNull("RSA private key should exist",
+            wksStore.getKey("client", PASSWORD));
+    }
+
+    /**
+     * Test that input in no supported KeyStore format fails with a
+     * descriptive exception.
+     */
+    @Test
+    public void testConvertInvalidKeyStoreFormat() throws Exception {
+
+        byte[] garbage = new byte[1024];
+        Arrays.fill(garbage, (byte)0xAB);
+
+        try {
+            WolfCryptUtil.convertKeyStoreToWKS(
+                new ByteArrayInputStream(garbage), PASSWORD, PASSWORD, true);
+            fail("Conversion should fail for invalid KeyStore data");
+        } catch (IOException e) {
+            assertTrue("Exception should indicate unsupported format: " +
+                e.getMessage(),
+                e.getMessage().contains("neither WKS, JKS nor PKCS12"));
+        }
+    }
+
     @Test
     public void testIsAlgorithmDisabledSimple() {
         String origProperty = Security.getProperty(
@@ -514,6 +728,8 @@ public class WolfCryptUtilTest {
             if (origProperty != null) {
                 Security.setProperty("jdk.certpath.disabledAlgorithms",
                     origProperty);
+            } else {
+                Security.setProperty("jdk.certpath.disabledAlgorithms", "");
             }
         }
     }
@@ -539,6 +755,8 @@ public class WolfCryptUtilTest {
             if (origProperty != null) {
                 Security.setProperty("jdk.certpath.disabledAlgorithms",
                     origProperty);
+            } else {
+                Security.setProperty("jdk.certpath.disabledAlgorithms", "");
             }
         }
     }
@@ -564,6 +782,683 @@ public class WolfCryptUtilTest {
             if (origProperty != null) {
                 Security.setProperty("jdk.certpath.disabledAlgorithms",
                     origProperty);
+            } else {
+                Security.setProperty("jdk.certpath.disabledAlgorithms", "");
+            }
+        }
+    }
+
+    @Test
+    public void testIsAlgorithmDisabledQualifiedEntries() {
+
+        String origProperty = Security.getProperty(
+            "jdk.certpath.disabledAlgorithms");
+
+        try {
+            /* JDK 11+ factory default ships SHA1 only in qualified form and
+             * key algorithms only as keySize constraints. */
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "MD2, MD5, SHA1 jdkCA & denyAfter 2019-01-01, " +
+                "RSA keySize < 1024, DSA keySize < 1024, EC keySize < 224");
+
+            /* Qualified SHA1 entry must still disable SHA1 signatures */
+            assertTrue("SHA1withRSA should be disabled (qualified SHA1)",
+                WolfCryptUtil.isAlgorithmDisabled(
+                    "SHA1withRSA", "jdk.certpath.disabledAlgorithms"));
+            assertTrue("SHA1withECDSA should be disabled (qualified SHA1)",
+                WolfCryptUtil.isAlgorithmDisabled(
+                    "SHA1withECDSA", "jdk.certpath.disabledAlgorithms"));
+
+            /* Bare entries must still work */
+            assertTrue("MD5withRSA should be disabled (bare MD5)",
+                WolfCryptUtil.isAlgorithmDisabled(
+                    "MD5withRSA", "jdk.certpath.disabledAlgorithms"));
+
+            /* keySize constraints must not disable the signature algorithm.
+             * "RSA keySize < 1024" must not reject a SHA256withRSA
+             * signature. */
+            assertFalse("SHA256withRSA must not be disabled by keySize entry",
+                WolfCryptUtil.isAlgorithmDisabled(
+                    "SHA256withRSA", "jdk.certpath.disabledAlgorithms"));
+            assertFalse("SHA384withECDSA must not be disabled",
+                WolfCryptUtil.isAlgorithmDisabled(
+                    "SHA384withECDSA", "jdk.certpath.disabledAlgorithms"));
+        } finally {
+            if (origProperty != null) {
+                Security.setProperty("jdk.certpath.disabledAlgorithms",
+                    origProperty);
+            } else {
+                Security.setProperty("jdk.certpath.disabledAlgorithms", "");
+            }
+        }
+    }
+
+    @Test
+    public void testIsAlgorithmDisabledUsageQualifiers() {
+
+        String origProperty = Security.getProperty(
+            "jdk.certpath.disabledAlgorithms");
+
+        try {
+            /* JDK factory default: SHA1 disabled only for TLS server chains
+             * anchored to a JDK-shipped CA and for signed JARs, neither of
+             * which applies to CertPath validation */
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "MD2, MD5, SHA1 jdkCA & usage TLSServer, " +
+                "RSA keySize < 1024, DSA keySize < 1024, EC keySize < 224, " +
+                "include jdk.disabled.namedCurves, " +
+                "SHA1 usage SignedJAR & denyAfter 2019-01-01");
+
+            assertFalse("SHA1withRSA must not be disabled by usage entries",
+                WolfCryptUtil.isAlgorithmDisabledForCertPath(
+                    "SHA1withRSA", "jdk.certpath.disabledAlgorithms"));
+            assertFalse("SHA1withECDSA must not be disabled by usage entries",
+                WolfCryptUtil.isAlgorithmDisabledForCertPath(
+                    "SHA1withECDSA", "jdk.certpath.disabledAlgorithms"));
+
+            /* The generic variant has no CertPath context and must treat
+             * usage-scoped entries as active (fail closed) */
+            assertTrue("SHA1withRSA should be disabled outside CertPath",
+                WolfCryptUtil.isAlgorithmDisabled(
+                    "SHA1withRSA", "jdk.certpath.disabledAlgorithms"));
+
+            /* Bare entries in the same property still apply */
+            assertTrue("MD5withRSA should be disabled (bare MD5)",
+                WolfCryptUtil.isAlgorithmDisabledForCertPath(
+                    "MD5withRSA", "jdk.certpath.disabledAlgorithms"));
+
+            /* TLSClient usage can never apply to CertPath validation */
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "SHA1 usage TLSServer TLSClient");
+            assertFalse("TLSServer/TLSClient usage entry must not apply",
+                WolfCryptUtil.isAlgorithmDisabledForCertPath(
+                    "SHA1withRSA", "jdk.certpath.disabledAlgorithms"));
+
+            /* Unrecognized usage context must fail closed */
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "SHA1 usage FutureContext");
+            assertTrue("Unrecognized usage context should fail closed",
+                WolfCryptUtil.isAlgorithmDisabledForCertPath(
+                    "SHA1withRSA", "jdk.certpath.disabledAlgorithms"));
+
+            /* Mixed recognized/unrecognized usage contexts fail closed */
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "SHA1 usage TLSServer FutureContext");
+            assertTrue("Partially recognized usage should fail closed",
+                WolfCryptUtil.isAlgorithmDisabledForCertPath(
+                    "SHA1withRSA", "jdk.certpath.disabledAlgorithms"));
+
+            /* Unrecognized non-usage qualifier must fail closed */
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "SHA1 someNewQualifier 42");
+            assertTrue("Unrecognized qualifier should fail closed",
+                WolfCryptUtil.isAlgorithmDisabledForCertPath(
+                    "SHA1withRSA", "jdk.certpath.disabledAlgorithms"));
+
+            /* jdkCA alone cannot be evaluated here, fail closed */
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "SHA1 jdkCA");
+            assertTrue("jdkCA-only qualifier should fail closed",
+                WolfCryptUtil.isAlgorithmDisabledForCertPath(
+                    "SHA1withRSA", "jdk.certpath.disabledAlgorithms"));
+
+            /* denyAfter alone cannot be evaluated here, fail closed */
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "SHA1 denyAfter 2019-01-01");
+            assertTrue("denyAfter-only qualifier should fail closed",
+                WolfCryptUtil.isAlgorithmDisabledForCertPath(
+                    "SHA1withRSA", "jdk.certpath.disabledAlgorithms"));
+        } finally {
+            if (origProperty != null) {
+                Security.setProperty("jdk.certpath.disabledAlgorithms",
+                    origProperty);
+            } else {
+                Security.setProperty("jdk.certpath.disabledAlgorithms", "");
+            }
+        }
+    }
+
+    @Test
+    public void testIsAlgorithmDisabledPQFamilyNames() {
+
+        String origProperty = Security.getProperty(
+            "jdk.certpath.disabledAlgorithms");
+
+        try {
+            /* Family entry disables all of its parameter sets */
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "ML-DSA");
+            assertTrue("ML-DSA should be disabled",
+                WolfCryptUtil.isAlgorithmDisabled(
+                    "ML-DSA", "jdk.certpath.disabledAlgorithms"));
+            assertTrue("ML-DSA-65 should be disabled by family entry",
+                WolfCryptUtil.isAlgorithmDisabled(
+                    "ML-DSA-65", "jdk.certpath.disabledAlgorithms"));
+            assertTrue("ML-DSA-87 should be disabled for CertPath too",
+                WolfCryptUtil.isAlgorithmDisabledForCertPath(
+                    "ML-DSA-87", "jdk.certpath.disabledAlgorithms"));
+
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "SLH-DSA");
+            assertTrue("SLH-DSA-SHA2-128s should be disabled by family",
+                WolfCryptUtil.isAlgorithmDisabled(
+                    "SLH-DSA-SHA2-128s", "jdk.certpath.disabledAlgorithms"));
+
+            /* Parameter set entry disables only that set, not the family
+             * or other sets */
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "ML-DSA-44");
+            assertTrue("ML-DSA-44 should be disabled",
+                WolfCryptUtil.isAlgorithmDisabled(
+                    "ML-DSA-44", "jdk.certpath.disabledAlgorithms"));
+            assertFalse("ML-DSA-65 should not be disabled by ML-DSA-44",
+                WolfCryptUtil.isAlgorithmDisabled(
+                    "ML-DSA-65", "jdk.certpath.disabledAlgorithms"));
+            assertFalse("ML-DSA family should not be disabled by ML-DSA-44",
+                WolfCryptUtil.isAlgorithmDisabled(
+                    "ML-DSA", "jdk.certpath.disabledAlgorithms"));
+
+            /* Prefix matching is scoped to PQ families only */
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "SHA3");
+            assertFalse("SHA3 entry should not disable SHA3-256",
+                WolfCryptUtil.isAlgorithmDisabled(
+                    "SHA3-256", "jdk.certpath.disabledAlgorithms"));
+        } finally {
+            if (origProperty != null) {
+                Security.setProperty("jdk.certpath.disabledAlgorithms",
+                    origProperty);
+            } else {
+                Security.setProperty("jdk.certpath.disabledAlgorithms", "");
+            }
+        }
+    }
+
+    @Test
+    public void testIsKeyAllowedPQKeys() throws Exception {
+
+        String origProperty = Security.getProperty(
+            "jdk.certpath.disabledAlgorithms");
+        PublicKey mlDsaPub = null;
+        PublicKey slhDsaPub = null;
+
+        try {
+            mlDsaPub = KeyPairGenerator.getInstance("ML-DSA-65", "wolfJCE")
+                .generateKeyPair().getPublic();
+        } catch (NoSuchAlgorithmException e) {
+            /* ML-DSA-65 not compiled into native wolfSSL */
+        }
+
+        try {
+            slhDsaPub = KeyPairGenerator.getInstance(
+                "SLH-DSA-SHA2-128s", "wolfJCE")
+                .generateKeyPair().getPublic();
+        } catch (NoSuchAlgorithmException e) {
+            /* SLH-DSA-SHA2-128s not compiled into native wolfSSL */
+        }
+
+        if (mlDsaPub == null && slhDsaPub == null) {
+            /* skip, no PQ support in native library */
+            return;
+        }
+
+        try {
+            if (mlDsaPub != null) {
+                Security.setProperty("jdk.certpath.disabledAlgorithms", "MD2");
+                assertTrue("ML-DSA-65 key should be allowed",
+                    WolfCryptUtil.isKeyAllowed(mlDsaPub,
+                        "jdk.certpath.disabledAlgorithms"));
+
+                Security.setProperty("jdk.certpath.disabledAlgorithms",
+                    "ML-DSA");
+                assertFalse("family entry should block ML-DSA key",
+                    WolfCryptUtil.isKeyAllowed(mlDsaPub,
+                        "jdk.certpath.disabledAlgorithms"));
+                assertFalse("family entry should block for CertPath too",
+                    WolfCryptUtil.isKeyAllowedForCertPath(mlDsaPub,
+                        "jdk.certpath.disabledAlgorithms"));
+
+                Security.setProperty("jdk.certpath.disabledAlgorithms",
+                    "ML-DSA-65");
+                assertFalse("matching parameter set entry should block key",
+                    WolfCryptUtil.isKeyAllowed(mlDsaPub,
+                        "jdk.certpath.disabledAlgorithms"));
+
+                Security.setProperty("jdk.certpath.disabledAlgorithms",
+                    "ML-DSA-44");
+                assertTrue("different parameter set should not block key",
+                    WolfCryptUtil.isKeyAllowed(mlDsaPub,
+                        "jdk.certpath.disabledAlgorithms"));
+            }
+
+            if (slhDsaPub != null) {
+                Security.setProperty("jdk.certpath.disabledAlgorithms",
+                    "SLH-DSA");
+                assertFalse("family entry should block SLH-DSA key",
+                    WolfCryptUtil.isKeyAllowed(slhDsaPub,
+                        "jdk.certpath.disabledAlgorithms"));
+
+                Security.setProperty("jdk.certpath.disabledAlgorithms",
+                    "SLH-DSA-SHA2-128s");
+                assertFalse("matching parameter set entry should block key",
+                    WolfCryptUtil.isKeyAllowed(slhDsaPub,
+                        "jdk.certpath.disabledAlgorithms"));
+
+                Security.setProperty("jdk.certpath.disabledAlgorithms",
+                    "SLH-DSA-SHAKE-128s");
+                assertTrue("different parameter set should not block key",
+                    WolfCryptUtil.isKeyAllowed(slhDsaPub,
+                        "jdk.certpath.disabledAlgorithms"));
+            }
+        } finally {
+            if (origProperty != null) {
+                Security.setProperty("jdk.certpath.disabledAlgorithms",
+                    origProperty);
+            } else {
+                Security.setProperty("jdk.certpath.disabledAlgorithms", "");
+            }
+        }
+    }
+
+    @Test
+    public void testIsKeyAllowedDHKeySize() throws Exception {
+
+        String origProperty = Security.getProperty(
+            "jdk.certpath.disabledAlgorithms");
+        PublicKey dhPub = null;
+
+        /* RFC 3526 group 14, 2048-bit MODP prime, generator 2 */
+        final BigInteger p = new BigInteger(
+            "FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD1" +
+            "29024E088A67CC74020BBEA63B139B22514A08798E3404DD" +
+            "EF9519B3CD3A431B302B0A6DF25F14374FE1356D6D51C245" +
+            "E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7ED" +
+            "EE386BFB5A899FA5AE9F24117C4B1FE649286651ECE45B3D" +
+            "C2007CB8A163BF0598DA48361C55D39A69163FA8FD24CF5F" +
+            "83655D23DCA3AD961C62F356208552BB9ED529077096966D" +
+            "670C354E4ABC9804F1746C08CA18217C32905E462E36CE3B" +
+            "E39E772C180E86039B2783A2EC07A28FB5C55DF06F4C52C9" +
+            "DE2BCBF6955817183995497CEA956AE515D2261898FA0510" +
+            "15728E5A8AACAA68FFFFFFFFFFFFFFFF", 16);
+        final BigInteger g = BigInteger.valueOf(2);
+
+        try {
+            KeyPairGenerator kpg =
+                KeyPairGenerator.getInstance("DH", "wolfJCE");
+            kpg.initialize(new DHParameterSpec(p, g));
+            dhPub = kpg.generateKeyPair().getPublic();
+        } catch (Exception e) {
+            /* skip, DH not available in native library */
+            return;
+        }
+
+        try {
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "DH keySize < 2048");
+            assertTrue("2048-bit DH key should be allowed",
+                WolfCryptUtil.isKeyAllowed(dhPub,
+                    "jdk.certpath.disabledAlgorithms"));
+
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "DH keySize < 3072");
+            assertFalse("2048-bit DH key should be rejected",
+                WolfCryptUtil.isKeyAllowed(dhPub,
+                    "jdk.certpath.disabledAlgorithms"));
+        } finally {
+            if (origProperty != null) {
+                Security.setProperty("jdk.certpath.disabledAlgorithms",
+                    origProperty);
+            } else {
+                Security.setProperty("jdk.certpath.disabledAlgorithms", "");
+            }
+        }
+    }
+
+    @Test
+    public void testIsAlgorithmDisabledIncludeExpansion() {
+
+        String origProperty = Security.getProperty(
+            "jdk.certpath.disabledAlgorithms");
+        String origCurves = Security.getProperty(
+            "jdk.disabled.namedCurves");
+
+        try {
+            Security.setProperty("jdk.disabled.namedCurves",
+                "secp112r1, sect113r1");
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "MD2, include jdk.disabled.namedCurves");
+
+            assertTrue("Included curve entry should be disabled",
+                WolfCryptUtil.isAlgorithmDisabled(
+                    "secp112r1", "jdk.certpath.disabledAlgorithms"));
+            assertTrue("Included entries apply for CertPath too",
+                WolfCryptUtil.isAlgorithmDisabledForCertPath(
+                    "sect113r1", "jdk.certpath.disabledAlgorithms"));
+            assertFalse("Curve not in included list should be allowed",
+                WolfCryptUtil.isAlgorithmDisabled(
+                    "secp256r1", "jdk.certpath.disabledAlgorithms"));
+            assertTrue("Entries next to the include still apply",
+                WolfCryptUtil.isAlgorithmDisabled(
+                    "MD2", "jdk.certpath.disabledAlgorithms"));
+
+            /* Include cycles terminate, entries still found */
+            Security.setProperty("jdk.disabled.namedCurves",
+                "sect113r1, include jdk.certpath.disabledAlgorithms");
+            assertTrue("Entries still found with include cycle",
+                WolfCryptUtil.isAlgorithmDisabled(
+                    "sect113r1", "jdk.certpath.disabledAlgorithms"));
+        } finally {
+            if (origProperty != null) {
+                Security.setProperty("jdk.certpath.disabledAlgorithms",
+                    origProperty);
+            } else {
+                Security.setProperty("jdk.certpath.disabledAlgorithms", "");
+            }
+            if (origCurves != null) {
+                Security.setProperty("jdk.disabled.namedCurves",
+                    origCurves);
+            } else {
+                Security.setProperty("jdk.disabled.namedCurves", "");
+            }
+        }
+    }
+
+    @Test
+    public void testGetDisabledAlgorithmsKeySizeLimitNameMatch() {
+
+        String origProperty = Security.getProperty(
+            "jdk.certpath.disabledAlgorithms");
+
+        try {
+            /* Entries match on leading algorithm name, "ECDH keySize"
+             * must not set the "DH" limit */
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "ECDH keySize < 4096");
+            assertEquals("ECDH entry must not set DH key size limit", 0,
+                WolfCryptUtil.getDisabledAlgorithmsKeySizeLimit(
+                    "DH", "jdk.certpath.disabledAlgorithms"));
+            assertEquals("ECDH entry should set ECDH key size limit", 4096,
+                WolfCryptUtil.getDisabledAlgorithmsKeySizeLimit(
+                    "ECDH", "jdk.certpath.disabledAlgorithms"));
+
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "RSA keySize < 1024, EC keySize < 224");
+            assertEquals(1024,
+                WolfCryptUtil.getDisabledAlgorithmsKeySizeLimit(
+                    "RSA", "jdk.certpath.disabledAlgorithms"));
+            assertEquals(224,
+                WolfCryptUtil.getDisabledAlgorithmsKeySizeLimit(
+                    "EC", "jdk.certpath.disabledAlgorithms"));
+
+            /* "<=" operator disables through N, minimum allowed N + 1 */
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "RSA keySize <= 1023");
+            assertEquals("keySize <= N should yield minimum of N + 1", 1024,
+                WolfCryptUtil.getDisabledAlgorithmsKeySizeLimit(
+                    "RSA", "jdk.certpath.disabledAlgorithms"));
+
+            /* The floor overload returns 0 for non-floor operators */
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "RSA keySize >= 8192");
+            assertEquals("keySize >= sets no minimum-size floor", 0,
+                WolfCryptUtil.getDisabledAlgorithmsKeySizeLimit(
+                    "RSA", "jdk.certpath.disabledAlgorithms"));
+
+            /* An & chain still yields the floor from its < constraint */
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "RSA keySize >= 1024 & keySize < 2048");
+            assertEquals("floor comes from the < half of an & chain", 2048,
+                WolfCryptUtil.getDisabledAlgorithmsKeySizeLimit(
+                    "RSA", "jdk.certpath.disabledAlgorithms"));
+
+            /* Strictest of multiple matching entries wins */
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "RSA keySize < 2048, RSA keySize < 1024");
+            assertEquals("Strictest of multiple entries should win", 2048,
+                WolfCryptUtil.getDisabledAlgorithmsKeySizeLimit(
+                    "RSA", "jdk.certpath.disabledAlgorithms"));
+
+            /* keySize matching is case-insensitive, consistent with the
+             * keySize entry skip in the name check */
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "RSA KEYSIZE < 1024");
+            assertEquals("Uppercase KEYSIZE entry should set limit", 1024,
+                WolfCryptUtil.getDisabledAlgorithmsKeySizeLimit(
+                    "RSA", "jdk.certpath.disabledAlgorithms"));
+
+            /* keySize entry skip in the name check must not depend on the
+             * default locale. Turkish lowercases 'I' to dotless 'ı', which
+             * broke locale-sensitive toLowerCase() matching and caused
+             * "RSA KEYSIZE < 1024" to blanket-disable RSA. */
+            Locale origLocale = Locale.getDefault();
+            try {
+                Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+                Security.setProperty("jdk.certpath.disabledAlgorithms",
+                    "RSA KEYSIZE < 1024");
+                assertFalse("keySize entry must be skipped in any locale",
+                    WolfCryptUtil.isAlgorithmDisabled(
+                        "SHA256withRSA", "jdk.certpath.disabledAlgorithms"));
+            } finally {
+                Locale.setDefault(origLocale);
+            }
+        } finally {
+            if (origProperty != null) {
+                Security.setProperty("jdk.certpath.disabledAlgorithms",
+                    origProperty);
+            } else {
+                Security.setProperty("jdk.certpath.disabledAlgorithms", "");
+            }
+        }
+    }
+
+    @Test
+    public void testIsKeyAllowedKeySizeUsageQualifiers() throws Exception {
+
+        String origProperty = Security.getProperty(
+            "jdk.certpath.disabledAlgorithms");
+        PublicKey rsaPub = null;
+
+        try {
+            KeyPairGenerator kpg =
+                KeyPairGenerator.getInstance("RSA", "wolfJCE");
+            kpg.initialize(2048);
+            rsaPub = kpg.generateKeyPair().getPublic();
+        } catch (Exception e) {
+            /* skip, RSA key generation not available */
+            return;
+        }
+
+        try {
+            /* Usage-scoped keySize entry never applies to CertPath
+             * validation, but stays active (fail closed) for the
+             * generic check */
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "RSA keySize < 3072 & usage TLSServer");
+            assertTrue("Usage-scoped keySize entry must not apply " +
+                "to CertPath",
+                WolfCryptUtil.isKeyAllowedForCertPath(rsaPub,
+                    "jdk.certpath.disabledAlgorithms"));
+            assertFalse("Generic check treats usage keySize as active",
+                WolfCryptUtil.isKeyAllowed(rsaPub,
+                    "jdk.certpath.disabledAlgorithms"));
+
+            /* Unqualified keySize entry applies to both */
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "RSA keySize < 3072");
+            assertFalse("Unqualified keySize entry applies to CertPath",
+                WolfCryptUtil.isKeyAllowedForCertPath(rsaPub,
+                    "jdk.certpath.disabledAlgorithms"));
+        } finally {
+            if (origProperty != null) {
+                Security.setProperty("jdk.certpath.disabledAlgorithms",
+                    origProperty);
+            } else {
+                Security.setProperty("jdk.certpath.disabledAlgorithms", "");
+            }
+        }
+    }
+
+    @Test
+    public void testIsKeyAllowedKeySizeOperators() throws Exception {
+
+        String origProperty = Security.getProperty(
+            "jdk.certpath.disabledAlgorithms");
+        PublicKey rsaPub = null;
+
+        try {
+            KeyPairGenerator kpg =
+                KeyPairGenerator.getInstance("RSA", "wolfJCE");
+            kpg.initialize(2048);
+            rsaPub = kpg.generateKeyPair().getPublic();
+        } catch (Exception e) {
+            /* skip, RSA key generation not available */
+            return;
+        }
+
+        try {
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "RSA keySize == 2048");
+            assertFalse("keySize == N must reject a key of size N",
+                WolfCryptUtil.isKeyAllowed(rsaPub,
+                    "jdk.certpath.disabledAlgorithms"));
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "RSA keySize == 4096");
+            assertTrue("keySize == N must allow a key of a different size",
+                WolfCryptUtil.isKeyAllowed(rsaPub,
+                    "jdk.certpath.disabledAlgorithms"));
+
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "RSA keySize >= 2048");
+            assertFalse("keySize >= N must reject a key of size N",
+                WolfCryptUtil.isKeyAllowed(rsaPub,
+                    "jdk.certpath.disabledAlgorithms"));
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "RSA keySize >= 4096");
+            assertTrue("keySize >= N must allow a key below N",
+                WolfCryptUtil.isKeyAllowed(rsaPub,
+                    "jdk.certpath.disabledAlgorithms"));
+
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "RSA keySize > 1024");
+            assertFalse("keySize > N must reject a key above N",
+                WolfCryptUtil.isKeyAllowed(rsaPub,
+                    "jdk.certpath.disabledAlgorithms"));
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "RSA keySize > 2048");
+            assertTrue("keySize > N must allow a key of size N",
+                WolfCryptUtil.isKeyAllowed(rsaPub,
+                    "jdk.certpath.disabledAlgorithms"));
+
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "RSA keySize != 4096");
+            assertFalse("keySize != N must reject a key of a different size",
+                WolfCryptUtil.isKeyAllowed(rsaPub,
+                    "jdk.certpath.disabledAlgorithms"));
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "RSA keySize != 2048");
+            assertTrue("keySize != N must allow a key of size N",
+                WolfCryptUtil.isKeyAllowed(rsaPub,
+                    "jdk.certpath.disabledAlgorithms"));
+
+            /* < and <= remain handled by the minimum-size floor */
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "RSA keySize < 4096");
+            assertFalse("keySize < N must reject a key below N",
+                WolfCryptUtil.isKeyAllowed(rsaPub,
+                    "jdk.certpath.disabledAlgorithms"));
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "RSA keySize < 2048");
+            assertTrue("keySize < N must allow a key of size N",
+                WolfCryptUtil.isKeyAllowed(rsaPub,
+                    "jdk.certpath.disabledAlgorithms"));
+
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "RSA keySize < 1024, RSA keySize > 4096");
+            assertTrue("floor plus a non-matching range must allow the key",
+                WolfCryptUtil.isKeyAllowed(rsaPub,
+                    "jdk.certpath.disabledAlgorithms"));
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "RSA keySize < 1024, RSA keySize >= 2048");
+            assertFalse("floor plus a matching range must reject the key",
+                WolfCryptUtil.isKeyAllowed(rsaPub,
+                    "jdk.certpath.disabledAlgorithms"));
+
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "RSA keySize >= 2048");
+            assertFalse("keySize >= N rejects via CertPath overload",
+                WolfCryptUtil.isKeyAllowedForCertPath(rsaPub,
+                    "jdk.certpath.disabledAlgorithms"));
+
+            /* & chains AND their keySize constraints, an entry disables the
+             * key only when every constraint holds */
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "RSA keySize >= 1024 & keySize < 2048");
+            assertTrue("key outside an AND range must be allowed",
+                WolfCryptUtil.isKeyAllowed(rsaPub,
+                    "jdk.certpath.disabledAlgorithms"));
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "RSA keySize >= 1024 & keySize <= 2048");
+            assertFalse("key inside an AND range must be rejected",
+                WolfCryptUtil.isKeyAllowed(rsaPub,
+                    "jdk.certpath.disabledAlgorithms"));
+
+            /* denyAfter is not evaluated, the entry fails closed on keySize */
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "RSA keySize == 2048 & denyAfter 2999-01-01");
+            assertFalse("denyAfter entry applies unconditionally on keySize",
+                WolfCryptUtil.isKeyAllowed(rsaPub,
+                    "jdk.certpath.disabledAlgorithms"));
+        } finally {
+            if (origProperty != null) {
+                Security.setProperty("jdk.certpath.disabledAlgorithms",
+                    origProperty);
+            } else {
+                Security.setProperty("jdk.certpath.disabledAlgorithms", "");
+            }
+        }
+    }
+
+    @Test
+    public void testIsKeyAllowedECNamedCurve() throws Exception {
+
+        String origProperty = Security.getProperty(
+            "jdk.certpath.disabledAlgorithms");
+        PublicKey ecPub = null;
+
+        try {
+            KeyPairGenerator kpg =
+                KeyPairGenerator.getInstance("EC", "wolfJCE");
+            kpg.initialize(new ECGenParameterSpec("secp256r1"));
+            ecPub = kpg.generateKeyPair().getPublic();
+        } catch (Exception e) {
+            /* skip, EC key generation not available */
+            return;
+        }
+
+        /* Curve name check only applies when params carry a name */
+        if (!(((ECPublicKey)ecPub).getParams()
+                instanceof WolfCryptECParameterSpec)) {
+            return;
+        }
+
+        try {
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "secp256r1");
+            assertFalse("Key on disabled named curve should be rejected",
+                WolfCryptUtil.isKeyAllowed(ecPub,
+                    "jdk.certpath.disabledAlgorithms"));
+
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "secp112r1, sect113r1");
+            assertTrue("Key on non-disabled curve should be allowed",
+                WolfCryptUtil.isKeyAllowed(ecPub,
+                    "jdk.certpath.disabledAlgorithms"));
+        } finally {
+            if (origProperty != null) {
+                Security.setProperty("jdk.certpath.disabledAlgorithms",
+                    origProperty);
+            } else {
+                Security.setProperty("jdk.certpath.disabledAlgorithms", "");
             }
         }
     }
@@ -588,6 +1483,8 @@ public class WolfCryptUtilTest {
             if (origProperty != null) {
                 Security.setProperty("jdk.certpath.disabledAlgorithms",
                     origProperty);
+            } else {
+                Security.setProperty("jdk.certpath.disabledAlgorithms", "");
             }
         }
     }
@@ -622,6 +1519,8 @@ public class WolfCryptUtilTest {
             if (origProperty != null) {
                 Security.setProperty("jdk.certpath.disabledAlgorithms",
                     origProperty);
+            } else {
+                Security.setProperty("jdk.certpath.disabledAlgorithms", "");
             }
         }
     }
@@ -652,6 +1551,8 @@ public class WolfCryptUtilTest {
             if (origProperty != null) {
                 Security.setProperty("jdk.certpath.disabledAlgorithms",
                     origProperty);
+            } else {
+                Security.setProperty("jdk.certpath.disabledAlgorithms", "");
             }
         }
     }
@@ -681,6 +1582,8 @@ public class WolfCryptUtilTest {
             if (origProperty != null) {
                 Security.setProperty("jdk.certpath.disabledAlgorithms",
                     origProperty);
+            } else {
+                Security.setProperty("jdk.certpath.disabledAlgorithms", "");
             }
         }
     }
@@ -700,6 +1603,8 @@ public class WolfCryptUtilTest {
             if (origProperty != null) {
                 Security.setProperty("jdk.certpath.disabledAlgorithms",
                     origProperty);
+            } else {
+                Security.setProperty("jdk.certpath.disabledAlgorithms", "");
             }
         }
     }
@@ -729,8 +1634,63 @@ public class WolfCryptUtilTest {
             if (origProperty != null) {
                 Security.setProperty("jdk.certpath.disabledAlgorithms",
                     origProperty);
+            } else {
+                Security.setProperty("jdk.certpath.disabledAlgorithms", "");
+            }
+        }
+    }
+
+    @Test
+    public void testConstantTimeEquals() {
+        char[] a = "passwordpassword".toCharArray();
+
+        assertTrue(WolfCryptUtil.constantTimeEquals(a, a.clone()));
+        assertTrue(WolfCryptUtil.constantTimeEquals(new char[0],
+            new char[0]));
+        assertTrue(WolfCryptUtil.constantTimeEquals(null, null));
+
+        assertFalse(WolfCryptUtil.constantTimeEquals(a, null));
+        assertFalse(WolfCryptUtil.constantTimeEquals(null, a));
+        assertFalse(WolfCryptUtil.constantTimeEquals(a,
+            "passwordpassworX".toCharArray()));
+        assertFalse(WolfCryptUtil.constantTimeEquals(a,
+            "Xasswordpassword".toCharArray()));
+        assertFalse(WolfCryptUtil.constantTimeEquals(a,
+            "passwordpasswor".toCharArray()));
+        assertFalse(WolfCryptUtil.constantTimeEquals(a,
+            "passwordpasswordX".toCharArray()));
+    }
+
+    @Test
+    public void testGetJavaVersion() {
+        final String prop = "java.specification.version";
+        String[] specs = { "1.8", "11", "17", "0.9", "", "abc", "." };
+        int[] expected = { 8, 11, 17, 0, 0, 0, 0 };
+
+        int ver = WolfCryptUtil.getJavaVersion();
+
+        /* 0 on Android, otherwise Java 8+ */
+        assertTrue("unexpected Java version " + ver, ver == 0 || ver >= 8);
+
+        /* Mutates a global System property, restored in finally */
+        String orig = System.getProperty(prop);
+        try {
+            for (int i = 0; i < specs.length; i++) {
+                System.setProperty(prop, specs[i]);
+                /* Android ignores changes to this property */
+                Assume.assumeTrue(prop + " is read-only",
+                    specs[i].equals(System.getProperty(prop)));
+                assertEquals("\"" + specs[i] + "\"", expected[i],
+                    WolfCryptUtil.getJavaVersion());
+            }
+
+            System.clearProperty(prop);
+            assertEquals(0, WolfCryptUtil.getJavaVersion());
+
+        } finally {
+            if (orig != null) {
+                System.setProperty(prop, orig);
             }
         }
     }
 }
-

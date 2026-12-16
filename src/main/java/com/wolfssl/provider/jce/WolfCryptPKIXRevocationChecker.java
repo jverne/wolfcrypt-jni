@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -24,6 +24,7 @@ package com.wolfssl.provider.jce;
 import java.net.URI;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateEncodingException;
+import java.security.cert.CertPath;
 import java.security.cert.CertPathValidatorException;
 import java.security.cert.CertPathValidatorException.BasicReason;
 import java.security.cert.Extension;
@@ -41,6 +42,7 @@ import java.util.Set;
 import com.wolfssl.wolfcrypt.WolfCrypt;
 import com.wolfssl.wolfcrypt.WolfSSLCertManager;
 import com.wolfssl.wolfcrypt.WolfCryptException;
+import com.wolfssl.wolfcrypt.WolfCryptError;
 
 import java.security.cert.TrustAnchor;
 import javax.security.auth.x500.X500Principal;
@@ -329,9 +331,7 @@ public class WolfCryptPKIXRevocationChecker extends PKIXRevocationChecker {
                 "Failed to encode certificate", e);
 
         } catch (WolfCryptException e) {
-            throw new CertPathValidatorException(
-                "OCSP check failed: " + e.getMessage(), e,
-                null, -1, BasicReason.UNDETERMINED_REVOCATION_STATUS);
+            throw mapOcspException("OCSP check failed", e);
         }
     }
 
@@ -495,10 +495,32 @@ public class WolfCryptPKIXRevocationChecker extends PKIXRevocationChecker {
                 "Failed to encode certificate", e);
 
         } catch (WolfCryptException e) {
-            throw new CertPathValidatorException(
-                "OCSP response check failed: " + e.getMessage(), e,
-                null, -1, BasicReason.UNDETERMINED_REVOCATION_STATUS);
+            throw mapOcspException("OCSP response check failed", e);
         }
+    }
+
+    /**
+     * Map a native OCSP exception to CertPathValidatorException. An OCSP
+     * "revoked" status must always be a hard fail with BasicReason.REVOKED.
+     * Other codes map to UNDETERMINED_REVOCATION_STATUS, which SOFT_FAIL may
+     * suppress.
+     *
+     * @param msgPrefix message prefix for non-revoked failures
+     * @param e native exception from OCSP check
+     *
+     * @return CertPathValidatorException for caller to throw
+     */
+    private CertPathValidatorException mapOcspException(String msgPrefix,
+        WolfCryptException e) {
+
+        if (e.getCode() == WolfCryptError.OCSP_CERT_REVOKED.getCode()) {
+            return new CertPathValidatorException(
+                "Certificate revoked (OCSP): " + e.getMessage(), e,
+                null, -1, BasicReason.REVOKED);
+        }
+        return new CertPathValidatorException(
+            msgPrefix + ": " + e.getMessage(), e,
+            null, -1, BasicReason.UNDETERMINED_REVOCATION_STATUS);
     }
 
     /**
@@ -510,11 +532,37 @@ public class WolfCryptPKIXRevocationChecker extends PKIXRevocationChecker {
     private void handleException(CertPathValidatorException e)
         throws CertPathValidatorException {
 
+        /* A confirmed revoked status is always a hard failure */
+        if (e.getReason() == BasicReason.REVOKED) {
+            throw e;
+        }
+
         if (options.contains(Option.SOFT_FAIL)) {
             softFailExceptions.add(e);
         } else {
             throw e;
         }
+    }
+
+    /**
+     * Fail closed when a PREFER_CRLS/NO_FALLBACK checker has no CRL source.
+     *
+     * check() runs before CRLs are loaded and cannot see whether a CRL source
+     * is configured, so the validator calls this after CRL setup. With OCSP
+     * suppressed by NO_FALLBACK and no CRL to check, revocation status is
+     * undetermined. Honors SOFT_FAIL via handleException().
+     *
+     * @param certPath the CertPath being validated, for exception reporting
+     * @param index index of the cert whose revocation status is undetermined
+     *
+     * @throws CertPathValidatorException if SOFT_FAIL is not set
+     */
+    void handleMissingCrlRevocation(CertPath certPath, int index)
+        throws CertPathValidatorException {
+        handleException(new CertPathValidatorException(
+            "PREFER_CRLS with NO_FALLBACK selected but no CRL source is " +
+            "available, revocation status cannot be determined", null,
+            certPath, index, BasicReason.UNDETERMINED_REVOCATION_STATUS));
     }
 
     /**

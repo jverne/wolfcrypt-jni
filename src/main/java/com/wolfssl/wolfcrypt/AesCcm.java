@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -80,8 +80,8 @@ public class AesCcm extends NativeStruct {
     }
 
     /**
-     * Malloc native Aes structure via JNI. Called by NativeStruct
-     * constructor when this object is created.
+     * Malloc native Aes structure via JNI. Called by initNativeStruct()
+     * on first use of this object.
      *
      * @return native allocated pointer
      *
@@ -109,8 +109,8 @@ public class AesCcm extends NativeStruct {
                 (state != WolfCryptState.RELEASED)) {
                 synchronized (pointerLock) {
                     wc_AesFree();
+                    super.releaseNativeStruct();
                 }
-                super.releaseNativeStruct();
                 state = WolfCryptState.RELEASED;
             }
         }
@@ -217,10 +217,10 @@ public class AesCcm extends NativeStruct {
      * @param authIn additional data to be authenticated but not encrypted,
      *        can be null if no additional data desired or available.
      *
-     * @return encrypted cipertext buffer
+     * @return encrypted ciphertext buffer
      *
      * @throws WolfCryptException if native operation fails
-     * @throws IllegalStateException if key has already been set, if object
+     * @throws IllegalStateException if key has not been set, if object
      *         fails to initialize, or if releaseNativeStruct() has been
      *         called and object has been released.
      */
@@ -251,7 +251,7 @@ public class AesCcm extends NativeStruct {
      * @return decrypted plaintext buffer
      *
      * @throws WolfCryptException if native operation fails
-     * @throws IllegalStateException if key has already been set, if object
+     * @throws IllegalStateException if key has not been set, if object
      *         fails to initialize, or if releaseNativeStruct() has been
      *         called and object has been released.
      */

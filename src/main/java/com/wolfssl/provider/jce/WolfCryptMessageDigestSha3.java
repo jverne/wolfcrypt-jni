@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -126,7 +126,7 @@ public class WolfCryptMessageDigestSha3
         return new WolfCryptMessageDigestSha3(shaCopy);
     }
 
-    @SuppressWarnings("deprecation")
+    @SuppressWarnings({"deprecation", "removal"})
     @Override
     protected void finalize() throws Throwable {
         try {
@@ -138,7 +138,7 @@ public class WolfCryptMessageDigestSha3
     }
 
     /**
-     * wolfJCE SHA1wECDSA message digest class
+     * wolfJCE SHA3-224 message digest class
      */
     public static final class wcSHA3_224 extends WolfCryptMessageDigestSha3 {
         /**

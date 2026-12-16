@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -66,10 +66,18 @@ public class AesGmac extends NativeStruct {
     }
 
     @Override
-    public void releaseNativeStruct() {
+    public synchronized void releaseNativeStruct() {
         synchronized (stateLock) {
-            native_free();
-            super.releaseNativeStruct();
+            if (state == WolfCryptState.RELEASED) {
+                return;
+            }
+            synchronized (pointerLock) {
+                if (state != WolfCryptState.UNINITIALIZED) {
+                    native_free();
+                }
+                super.releaseNativeStruct();
+            }
+            state = WolfCryptState.RELEASED;
         }
     }
 
@@ -206,21 +214,29 @@ public class AesGmac extends NativeStruct {
      * @param authIn data that was authenticated
      * @param authTag authentication tag to verify
      *
-     * @return true if verification succeeds, false otherwise
+     * @return true if verification succeeds, false if the authentication
+     *         tag does not match
      *
-     * @throws WolfCryptException if native operation fails
+     * @throws WolfCryptException if the native operation fails for any
+     *         reason other than authentication tag mismatch
      */
     public static synchronized boolean verify(byte[] key, byte[] iv,
         byte[] authIn, byte[] authTag) throws WolfCryptException {
 
         int ret = wc_GmacVerify(key, iv, authIn, authTag);
 
+        if ((ret != 0) && (ret != WolfCryptError.AES_GCM_AUTH_E.getCode())) {
+            throw new WolfCryptException(ret);
+        }
+
         return (ret == 0);
     }
 
     private void throwIfKeyNotLoaded() throws IllegalStateException {
-        if (state != WolfCryptState.READY) {
-            throw new IllegalStateException("No key available");
+        synchronized (stateLock) {
+            if (state != WolfCryptState.READY) {
+                throw new IllegalStateException("No key available");
+            }
         }
     }
 

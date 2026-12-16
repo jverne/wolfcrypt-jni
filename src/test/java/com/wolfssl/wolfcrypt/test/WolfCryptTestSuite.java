@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -29,8 +29,11 @@ import org.junit.runners.Suite.SuiteClasses;
 @SuiteClasses({
     AesTest.class,
     AesEcbTest.class,
+    AesCfbTest.class,
     AesCtrTest.class,
     AesCtsTest.class,
+    AesXtsTest.class,
+    AesKeyWrapTest.class,
     AesOfbTest.class,
     AesGcmTest.class,
     AesCcmTest.class,
@@ -46,14 +49,24 @@ import org.junit.runners.Suite.SuiteClasses;
     Sha384Test.class,
     Sha512Test.class,
     Sha3Test.class,
+    ShakeTest.class,
     HmacTest.class,
+    PwdbasedTest.class,
     RngTest.class,
     RsaTest.class,
     DhTest.class,
     EccTest.class,
     Ed25519Test.class,
+    Ed448Test.class,
     Curve25519Test.class,
+    MlDsaTest.class,
+    MlKemTest.class,
+    XmssTest.class,
+    LmsTest.class,
+    SlhDsaTest.class,
     WolfObjectTest.class,
+    WolfSSLCertManagerTest.class,
+    WolfSSLCertManagerVerifyCallbackTest.class,
     WolfSSLCertManagerOCSPTest.class,
     WolfSSLX509StoreCtxTest.class,
     WolfCryptTest.class

@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -32,6 +32,8 @@ import java.math.BigInteger;
 import java.security.KeyFactory;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
+import java.security.InvalidKeyException;
+import java.security.InvalidParameterException;
 import java.security.NoSuchAlgorithmException;
 import java.security.PrivateKey;
 import java.security.Provider;
@@ -46,10 +48,15 @@ import javax.crypto.spec.DHParameterSpec;
 import javax.crypto.spec.DHPrivateKeySpec;
 import javax.crypto.spec.DHPublicKeySpec;
 
+import org.junit.Assume;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
 import com.wolfssl.provider.jce.WolfCryptProvider;
+import java.lang.reflect.Field;
+import com.wolfssl.provider.jce.WolfCryptDHPublicKey;
+import com.wolfssl.provider.jce.WolfCryptDHPrivateKey;
+import com.wolfssl.wolfcrypt.Dh;
 import com.wolfssl.wolfcrypt.FeatureDetect;
 import com.wolfssl.wolfcrypt.test.TimedTestWatcher;
 
@@ -93,6 +100,8 @@ public class WolfCryptDHKeyFactoryTest {
                     enabledKeySizes.add(keySizes[i]);
                 }
 
+            } catch (InvalidParameterException e) {
+                /* Key size not supported by wolfJCE, leave it out */
             } catch (Exception e) {
                 System.out.println("Skipping DH key size: " + keySizes[i] +
                     " bits - " + e.getMessage());
@@ -103,9 +112,7 @@ public class WolfCryptDHKeyFactoryTest {
     @Test
     public void testDHKeyFactoryInstantiation() throws Exception {
 
-        if (!FeatureDetect.DhEnabled()) {
-            return;
-        }
+        Assume.assumeTrue(FeatureDetect.DhEnabled());
 
         /* Test that we can get a DH KeyFactory instance */
         KeyFactory kf = KeyFactory.getInstance("DH", "wolfJCE");
@@ -123,9 +130,8 @@ public class WolfCryptDHKeyFactoryTest {
     @Test
     public void testPKCS8PrivateKeyConversion() throws Exception {
 
-        if (!FeatureDetect.DhEnabled()) {
-            return;
-        }
+        Assume.assumeTrue(FeatureDetect.DhEnabled());
+        Assume.assumeTrue(enabledKeySizes.contains(2048));
 
         /* Generate a test key pair using wolfJCE */
         KeyPairGenerator kpg = KeyPairGenerator.getInstance("DH", "wolfJCE");
@@ -158,9 +164,8 @@ public class WolfCryptDHKeyFactoryTest {
     @Test
     public void testX509PublicKeyConversion() throws Exception {
 
-        if (!FeatureDetect.DhEnabled()) {
-            return;
-        }
+        Assume.assumeTrue(FeatureDetect.DhEnabled());
+        Assume.assumeTrue(enabledKeySizes.contains(2048));
 
         /* Generate a test key pair using wolfJCE */
         KeyPairGenerator kpg = KeyPairGenerator.getInstance("DH", "wolfJCE");
@@ -191,11 +196,50 @@ public class WolfCryptDHKeyFactoryTest {
     }
 
     @Test
+    public void testX509PublicKeyRangeValidation() throws Exception {
+
+        Assume.assumeTrue(FeatureDetect.DhEnabled());
+        Assume.assumeTrue(enabledKeySizes.contains(2048));
+
+        /* Generate reference key pair to obtain valid DH parameters (P, G)
+         * and a valid encoded public key */
+        KeyPairGenerator kpg = KeyPairGenerator.getInstance("DH", "wolfJCE");
+        kpg.initialize(2048);
+        KeyPair kp = kpg.generateKeyPair();
+        DHPublicKey refPub = (DHPublicKey) kp.getPublic();
+        DHParameterSpec params = refPub.getParams();
+        BigInteger p = params.getP();
+
+        KeyFactory kf = KeyFactory.getInstance("DH", "wolfJCE");
+
+        /* Build X.509 encodings carrying degenerate Y values (0, 1, p-1)
+         * using the raw public key constructor, which does not validate,
+         * then confirm the X.509 import path rejects each one */
+        BigInteger[] badY = new BigInteger[] {
+            BigInteger.ZERO, BigInteger.ONE, p.subtract(BigInteger.ONE) };
+
+        for (BigInteger y : badY) {
+            byte[] der = new WolfCryptDHPublicKey(y, params).getEncoded();
+            try {
+                kf.generatePublic(new X509EncodedKeySpec(der));
+                fail("Should reject X.509 DH public key Y = " + y);
+
+            } catch (InvalidKeySpecException e) {
+                /* Expected */
+            }
+        }
+
+        /* Valid Y round-trips through X.509 import */
+        PublicKey validKey =
+            kf.generatePublic(new X509EncodedKeySpec(refPub.getEncoded()));
+        assertNotNull("Valid DH public key should be created", validKey);
+        assertTrue("Should be DHPublicKey", validKey instanceof DHPublicKey);
+    }
+
+    @Test
     public void testDHPrivateKeySpecConversion() throws Exception {
 
-        if (!FeatureDetect.DhEnabled()) {
-            return;
-        }
+        Assume.assumeTrue(FeatureDetect.DhEnabled());
 
         /* Generate a test key pair using system provider for reference */
         KeyPairGenerator kpg = KeyPairGenerator.getInstance("DH");
@@ -230,9 +274,7 @@ public class WolfCryptDHKeyFactoryTest {
     @Test
     public void testDHPublicKeySpecConversion() throws Exception {
 
-        if (!FeatureDetect.DhEnabled()) {
-            return;
-        }
+        Assume.assumeTrue(FeatureDetect.DhEnabled());
 
         /* Generate a test key pair using system provider for reference */
         KeyPairGenerator kpg = KeyPairGenerator.getInstance("DH");
@@ -267,9 +309,8 @@ public class WolfCryptDHKeyFactoryTest {
     @Test
     public void testKeySpecExtraction() throws Exception {
 
-        if (!FeatureDetect.DhEnabled()) {
-            return;
-        }
+        Assume.assumeTrue(FeatureDetect.DhEnabled());
+        Assume.assumeTrue(enabledKeySizes.contains(2048));
 
         /* Generate a test key pair using wolfJCE */
         KeyPairGenerator kpg = KeyPairGenerator.getInstance("DH", "wolfJCE");
@@ -306,9 +347,7 @@ public class WolfCryptDHKeyFactoryTest {
     @Test
     public void testKeyTranslation() throws Exception {
 
-        if (!FeatureDetect.DhEnabled()) {
-            return;
-        }
+        Assume.assumeTrue(FeatureDetect.DhEnabled());
 
         /* Generate a test key pair using system provider */
         KeyPairGenerator kpg = KeyPairGenerator.getInstance("DH");
@@ -342,9 +381,8 @@ public class WolfCryptDHKeyFactoryTest {
     @Test
     public void testRoundTripConversion() throws Exception {
 
-        if (!FeatureDetect.DhEnabled()) {
-            return;
-        }
+        Assume.assumeTrue(FeatureDetect.DhEnabled());
+        Assume.assumeTrue(enabledKeySizes.contains(2048));
 
         /* Generate a test key pair using wolfJCE */
         KeyPairGenerator kpg = KeyPairGenerator.getInstance("DH", "wolfJCE");
@@ -374,9 +412,7 @@ public class WolfCryptDHKeyFactoryTest {
     @Test
     public void testMultipleKeySizes() throws Exception {
 
-        if (!FeatureDetect.DhEnabled()) {
-            return;
-        }
+        Assume.assumeTrue(FeatureDetect.DhEnabled());
 
         KeyFactory kf = KeyFactory.getInstance("DH", "wolfJCE");
 
@@ -413,12 +449,72 @@ public class WolfCryptDHKeyFactoryTest {
         }
     }
 
+    /**
+     * A prime below Dh.DH_MIN_SIZE, the floor wolfCrypt uses when generating
+     * DH keys, must be rejected on import so the KeyFactory doesn't accept a
+     * group weaker than one wolfJCE produces.
+     */
+    @Test
+    public void testWeakPrimeRejected() throws Exception {
+
+        Assume.assumeTrue(FeatureDetect.DhEnabled());
+
+        KeyFactory kf = KeyFactory.getInstance("DH", "wolfJCE");
+
+        /* Prime one bit below the enforced minimum, this is not a real
+         * DH prime but only the bit length is checked at intake */
+        BigInteger weakP = BigInteger.ONE.shiftLeft(Dh.DH_MIN_SIZE - 2);
+        BigInteger g = BigInteger.valueOf(2);
+        BigInteger y = BigInteger.valueOf(3);
+        BigInteger x = BigInteger.valueOf(3);
+
+        try {
+            kf.generatePublic(new DHPublicKeySpec(y, weakP, g));
+            fail("weak DH prime should be rejected on public key import");
+        } catch (InvalidKeySpecException e) {
+            /* expected */
+        }
+
+        try {
+            kf.generatePrivate(new DHPrivateKeySpec(x, weakP, g));
+            fail("weak DH prime should be rejected on private key import");
+        } catch (InvalidKeySpecException e) {
+            /* expected */
+        }
+
+        /* Build weak-prime DER via the raw key constructors (which do not
+         * validate) and confirm the X.509 and PKCS#8 DER import paths and
+         * translateKey all reject it */
+        DHParameterSpec weakParams = new DHParameterSpec(weakP, g);
+        byte[] pubDer = new WolfCryptDHPublicKey(y, weakParams).getEncoded();
+        byte[] privDer = new WolfCryptDHPrivateKey(x, weakParams).getEncoded();
+
+        try {
+            kf.generatePublic(new X509EncodedKeySpec(pubDer));
+            fail("weak DH prime should be rejected on X.509 import");
+        } catch (InvalidKeySpecException e) {
+            /* expected */
+        }
+
+        try {
+            kf.generatePrivate(new PKCS8EncodedKeySpec(privDer));
+            fail("weak DH prime should be rejected on PKCS#8 import");
+        } catch (InvalidKeySpecException e) {
+            /* expected */
+        }
+
+        try {
+            kf.translateKey(new WolfCryptDHPublicKey(y, weakParams));
+            fail("weak DH prime should be rejected on translateKey");
+        } catch (InvalidKeyException e) {
+            /* expected */
+        }
+    }
+
     @Test
     public void testInvalidKeySpecs() throws Exception {
 
-        if (!FeatureDetect.DhEnabled()) {
-            return;
-        }
+        Assume.assumeTrue(FeatureDetect.DhEnabled());
 
         KeyFactory kf = KeyFactory.getInstance("DH", "wolfJCE");
 
@@ -464,12 +560,130 @@ public class WolfCryptDHKeyFactoryTest {
     }
 
     @Test
+    public void testPKCS8RejectsOversizedDERFieldLength() throws Exception {
+
+        Assume.assumeTrue(FeatureDetect.DhEnabled());
+
+        KeyFactory kf = KeyFactory.getInstance("DH", "wolfJCE");
+
+        /* PKCS#8 that parses up to the p INTEGER, whose length is a 4-byte
+         * long-form 0x7FFFFFFF. Guard must reject it as a clean
+         * InvalidKeySpecException instead. */
+        byte[] malicious = new byte[] {
+            (byte)0x30, (byte)0x30,
+            (byte)0x02, (byte)0x01, (byte)0x00,
+            (byte)0x30, (byte)0x03,
+            (byte)0x06, (byte)0x01, (byte)0x2A,
+            (byte)0x30, (byte)0x09,
+            (byte)0x02,
+            (byte)0x84, (byte)0x7F, (byte)0xFF, (byte)0xFF, (byte)0xFF
+        };
+
+        try {
+            kf.generatePrivate(new PKCS8EncodedKeySpec(malicious));
+            fail("Should reject PKCS#8 with oversized DER field length");
+
+        } catch (InvalidKeySpecException e) {
+            /* Expected */
+        }
+
+        /* Positive test: a well-formed key still parses */
+        if (enabledKeySizes.contains(2048)) {
+            KeyPairGenerator kpg =
+                KeyPairGenerator.getInstance("DH", "wolfJCE");
+            kpg.initialize(2048);
+            byte[] valid = kpg.generateKeyPair().getPrivate().getEncoded();
+            assertNotNull(kf.generatePrivate(new PKCS8EncodedKeySpec(valid)));
+        }
+    }
+
+    @Test
+    public void testX509RejectsOversizedDERFieldLength() throws Exception {
+
+        Assume.assumeTrue(FeatureDetect.DhEnabled());
+
+        KeyFactory kf = KeyFactory.getInstance("DH", "wolfJCE");
+
+        /* X.509 SPKI that parses up to the p INTEGER, whose length is a
+         * 4-byte long-form 0x7FFFFFFF. Guard must reject it as a clean
+         * InvalidKeySpecException instead. */
+        byte[] malicious = new byte[] {
+            (byte)0x30, (byte)0x30,
+            (byte)0x30, (byte)0x03,
+            (byte)0x06, (byte)0x01, (byte)0x2A,
+            (byte)0x30, (byte)0x09,
+            (byte)0x02,
+            (byte)0x84, (byte)0x7F, (byte)0xFF, (byte)0xFF, (byte)0xFF
+        };
+
+        try {
+            kf.generatePublic(new X509EncodedKeySpec(malicious));
+            fail("Should reject X.509 with oversized DER field length");
+
+        } catch (InvalidKeySpecException e) {
+            /* Expected */
+        }
+
+        /* Positive test: a well-formed key still parses */
+        if (enabledKeySizes.contains(2048)) {
+            KeyPairGenerator kpg =
+                KeyPairGenerator.getInstance("DH", "wolfJCE");
+            kpg.initialize(2048);
+            byte[] valid = kpg.generateKeyPair().getPublic().getEncoded();
+            assertNotNull(kf.generatePublic(new X509EncodedKeySpec(valid)));
+        }
+    }
+
+    @Test
+    public void testDHPublicKeySpecRangeValidation() throws Exception {
+
+        Assume.assumeTrue(FeatureDetect.DhEnabled());
+        Assume.assumeTrue(enabledKeySizes.contains(2048));
+
+        /* Generate reference key pair to obtain valid DH parameters (P, G)
+         * and a valid public value Y */
+        KeyPairGenerator kpg = KeyPairGenerator.getInstance("DH", "wolfJCE");
+        kpg.initialize(2048);
+        KeyPair kp = kpg.generateKeyPair();
+        DHPublicKey pubKey = (DHPublicKey) kp.getPublic();
+        DHParameterSpec params = pubKey.getParams();
+        BigInteger p = params.getP();
+        BigInteger g = params.getG();
+
+        KeyFactory kf = KeyFactory.getInstance("DH", "wolfJCE");
+
+        /* Y = 1 is degenerate and must be rejected */
+        try {
+            kf.generatePublic(new DHPublicKeySpec(BigInteger.ONE, p, g));
+            fail("Should reject DH public key Y = 1");
+
+        } catch (InvalidKeySpecException e) {
+            /* Expected */
+        }
+
+        /* Y = p-1 is degenerate and must be rejected */
+        try {
+            kf.generatePublic(
+                new DHPublicKeySpec(p.subtract(BigInteger.ONE), p, g));
+            fail("Should reject DH public key Y = p-1");
+
+        } catch (InvalidKeySpecException e) {
+            /* Expected */
+        }
+
+        /* Valid Y in range 1 < Y < p-1 is accepted */
+        PublicKey validKey = kf.generatePublic(
+            new DHPublicKeySpec(pubKey.getY(), p, g));
+        assertNotNull("Valid DH public key should be created", validKey);
+        assertTrue("Should be DHPublicKey", validKey instanceof DHPublicKey);
+    }
+
+    @Test
     public void testDHPrivateKeySpecConversionWithoutSunJCE()
         throws Exception {
 
-        if (!FeatureDetect.DhEnabled()) {
-            return;
-        }
+        Assume.assumeTrue(FeatureDetect.DhEnabled());
+        Assume.assumeTrue(enabledKeySizes.contains(2048));
 
         /* Remove SunJCE provider temporarily if present */
         Provider sunJCE = Security.getProvider("SunJCE");
@@ -512,9 +726,8 @@ public class WolfCryptDHKeyFactoryTest {
     @Test
     public void testBigIntegerEdgeCases() throws Exception {
 
-        if (!FeatureDetect.DhEnabled()) {
-            return;
-        }
+        Assume.assumeTrue(FeatureDetect.DhEnabled());
+        Assume.assumeTrue(enabledKeySizes.contains(2048));
 
         /* Generate a reference key to get the DHParameterSpec */
         KeyPairGenerator kpg = KeyPairGenerator.getInstance("DH", "wolfJCE");
@@ -594,9 +807,8 @@ public class WolfCryptDHKeyFactoryTest {
     @Test
     public void testParameterValidation() throws Exception {
 
-        if (!FeatureDetect.DhEnabled()) {
-            return;
-        }
+        Assume.assumeTrue(FeatureDetect.DhEnabled());
+        Assume.assumeTrue(enabledKeySizes.contains(2048));
 
         KeyFactory wolfKF = KeyFactory.getInstance("DH", "wolfJCE");
 
@@ -655,9 +867,8 @@ public class WolfCryptDHKeyFactoryTest {
     @Test
     public void testPrivateKeyBoundaryValues() throws Exception {
 
-        if (!FeatureDetect.DhEnabled()) {
-            return;
-        }
+        Assume.assumeTrue(FeatureDetect.DhEnabled());
+        Assume.assumeTrue(enabledKeySizes.contains(2048));
 
         /* Generate a reference key to get the DHParameterSpec */
         KeyPairGenerator kpg = KeyPairGenerator.getInstance("DH", "wolfJCE");
@@ -706,9 +917,8 @@ public class WolfCryptDHKeyFactoryTest {
     @Test
     public void testMemoryCleanup() throws Exception {
 
-        if (!FeatureDetect.DhEnabled()) {
-            return;
-        }
+        Assume.assumeTrue(FeatureDetect.DhEnabled());
+        Assume.assumeTrue(enabledKeySizes.contains(2048));
 
         KeyFactory wolfKF = KeyFactory.getInstance("DH", "wolfJCE");
 
@@ -740,9 +950,8 @@ public class WolfCryptDHKeyFactoryTest {
     @Test
     public void testBackwardCompatibility() throws Exception {
 
-        if (!FeatureDetect.DhEnabled()) {
-            return;
-        }
+        Assume.assumeTrue(FeatureDetect.DhEnabled());
+        Assume.assumeTrue(enabledKeySizes.contains(2048));
 
         /* Generate key using standard approach */
         KeyPairGenerator kpg = KeyPairGenerator.getInstance("DH", "wolfJCE");
@@ -774,9 +983,8 @@ public class WolfCryptDHKeyFactoryTest {
     @Test
     public void testErrorHandling() throws Exception {
 
-        if (!FeatureDetect.DhEnabled()) {
-            return;
-        }
+        Assume.assumeTrue(FeatureDetect.DhEnabled());
+        Assume.assumeTrue(enabledKeySizes.contains(2048));
 
         KeyFactory wolfKF = KeyFactory.getInstance("DH", "wolfJCE");
 
@@ -830,9 +1038,8 @@ public class WolfCryptDHKeyFactoryTest {
     @Test
     public void testInteroperabilityWithSunJCE() throws Exception {
 
-        if (!FeatureDetect.DhEnabled()) {
-            return;
-        }
+        Assume.assumeTrue(FeatureDetect.DhEnabled());
+        Assume.assumeTrue(enabledKeySizes.contains(2048));
 
         /* Generate key pair using SunJCE */
         KeyPairGenerator sunKpg = KeyPairGenerator.getInstance("DH");
@@ -890,9 +1097,8 @@ public class WolfCryptDHKeyFactoryTest {
     @Test
     public void testRoundTripWithDHKeySpec() throws Exception {
 
-        if (!FeatureDetect.DhEnabled()) {
-            return;
-        }
+        Assume.assumeTrue(FeatureDetect.DhEnabled());
+        Assume.assumeTrue(enabledKeySizes.contains(2048));
 
         /* Generate a test key pair using wolfJCE */
         KeyPairGenerator kpg = KeyPairGenerator.getInstance("DH", "wolfJCE");
@@ -932,5 +1138,95 @@ public class WolfCryptDHKeyFactoryTest {
         assertEquals("Public key p should match",
             originalPub.getParams().getP(), roundTripPubDH.getParams().getP());
     }
-}
 
+    /**
+     * Replace the cached DER of a key and clear its lazily-extracted fields,
+     * so the next getter re-parses the supplied bytes. Mirrors the state a
+     * key is left in after deserialization, where transient caches are null
+     * but the encoded form is populated.
+     */
+    private static void resetEncoded(Object key, byte[] der,
+        String... cacheFields) throws Exception {
+
+        Field enc = key.getClass().getDeclaredField("encoded");
+        enc.setAccessible(true);
+        enc.set(key, der);
+
+        for (String name : cacheFields) {
+            Field f = key.getClass().getDeclaredField(name);
+            f.setAccessible(true);
+            f.set(key, null);
+        }
+    }
+
+    /* X.509 SPKI whose p INTEGER carries a 4-byte long-form 0x7FFFFFFF
+     * length, used to drive the lazy extraction guards */
+    private static final byte[] oversizedSpki = new byte[] {
+        (byte)0x30, (byte)0x30,
+        (byte)0x30, (byte)0x03,
+        (byte)0x06, (byte)0x01, (byte)0x2A,
+        (byte)0x30, (byte)0x09,
+        (byte)0x02,
+        (byte)0x84, (byte)0x7F, (byte)0xFF, (byte)0xFF, (byte)0xFF
+    };
+
+    @Test
+    public void testPublicKeyLazyExtractRejectsOversizedLength()
+        throws Exception {
+
+        Assume.assumeTrue(FeatureDetect.DhEnabled());
+        Assume.assumeTrue(enabledKeySizes.contains(2048));
+
+        KeyPairGenerator kpg = KeyPairGenerator.getInstance("DH", "wolfJCE");
+        kpg.initialize(2048);
+        DHPublicKey pub = (DHPublicKey)kpg.generateKeyPair().getPublic();
+
+        resetEncoded(pub, oversizedSpki, "paramSpec", "publicValue");
+
+        try {
+            pub.getParams();
+            fail("getParams() should reject an oversized DER length");
+        } catch (IllegalStateException e) {
+            /* expected */
+        }
+
+        try {
+            pub.getY();
+            fail("getY() should reject an oversized DER length");
+        } catch (IllegalStateException e) {
+            /* expected */
+        }
+    }
+
+    @Test
+    public void testPrivateKeyLazyExtractRejectsOversizedLength()
+        throws Exception {
+
+        Assume.assumeTrue(FeatureDetect.DhEnabled());
+        Assume.assumeTrue(enabledKeySizes.contains(2048));
+
+        KeyPairGenerator kpg = KeyPairGenerator.getInstance("DH", "wolfJCE");
+        kpg.initialize(2048);
+        DHPrivateKey priv = (DHPrivateKey)kpg.generateKeyPair().getPrivate();
+
+        /* PKCS#8 variant, adds the version INTEGER ahead of the params */
+        byte[] oversizedPkcs8 = new byte[] {
+            (byte)0x30, (byte)0x30,
+            (byte)0x02, (byte)0x01, (byte)0x00,
+            (byte)0x30, (byte)0x03,
+            (byte)0x06, (byte)0x01, (byte)0x2A,
+            (byte)0x30, (byte)0x09,
+            (byte)0x02,
+            (byte)0x84, (byte)0x7F, (byte)0xFF, (byte)0xFF, (byte)0xFF
+        };
+
+        resetEncoded(priv, oversizedPkcs8, "paramSpec", "privateValue");
+
+        try {
+            priv.getParams();
+            fail("getParams() should reject an oversized DER length");
+        } catch (IllegalStateException e) {
+            /* expected */
+        }
+    }
+}

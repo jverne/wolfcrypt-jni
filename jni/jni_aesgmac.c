@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -64,17 +64,19 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_AesGmac_native_1init(
     JNIEnv* env, jobject this)
 {
 #ifdef HAVE_AESGCM
+    int ret = 0;
     Gmac* gmac = (Gmac*) getNativeStruct(env, this);
     if ((*env)->ExceptionOccurred(env)) {
         /* getNativeStruct may throw exception, prevent throwing another */
         return;
     }
 
-    /* GMAC struct is already zero-initialized in mallocNativeStruct_internal */
-    /* Actual initialization happens in wc_GmacSetKey when we have the key */
+    ret = wc_AesInit(&gmac->aes, NULL, INVALID_DEVID);
+    if (ret != 0) {
+        throwWolfCryptExceptionFromError(env, ret);
+    }
 
     LogStr("native_init(gmac=%p)\n", gmac);
-    (void)gmac; /* suppress unused variable warning */
 #else
     throwNotCompiledInException(env);
 #endif
@@ -93,9 +95,9 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_AesGmac_native_1free(
     LogStr("free Gmac %p\n", gmac);
 
     if (gmac) {
-        /* Only clear the GMAC struct - do NOT free the memory here.
-         * The base class NativeStruct.xfree() will handle the actual
-         * memory deallocation to avoid double-free. */
+        /* Free AES backend resources, then clear the struct.
+         * NativeStruct.xfree() frees Gmac struct. */
+        wc_AesFree(&gmac->aes);
         XMEMSET(gmac, 0, sizeof(Gmac));
     }
 #else
@@ -111,6 +113,7 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_AesGmac_wc_1GmacSetKey(
     Gmac* gmac = NULL;
     byte* key  = NULL;
     word32 keySz = 0;
+    jboolean keyIsCopy = JNI_FALSE;
 
     gmac = (Gmac*) getNativeStruct(env, this);
     if ((*env)->ExceptionOccurred(env)) {
@@ -118,7 +121,7 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_AesGmac_wc_1GmacSetKey(
         return;
     }
 
-    key   = getByteArray(env, key_object);
+    key   = getByteArrayIsCopy(env, key_object, &keyIsCopy);
     keySz = getByteArrayLength(env, key_object);
 
     if (!gmac || !key) {
@@ -133,6 +136,7 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_AesGmac_wc_1GmacSetKey(
 
     LogStr("wc_GmacSetKey(gmac=%p, key, %d) = %d\n", gmac, keySz, ret);
 
+    zeroizeByteArrayCopy(key, keySz, keyIsCopy);
     releaseByteArray(env, key_object, key, JNI_ABORT);
 #else
     throwNotCompiledInException(env);
@@ -215,32 +219,37 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_AesGmac_wc_1Gmac(
 #ifdef HAVE_AESGCM
     int ret = 0;
     Gmac gmac;
+    int aesInited = 0;
     byte* key = NULL;
     byte* iv = NULL;
     byte* authIn = NULL;
     byte* authTag = NULL;
-    word32 keySz, ivSz, authInSz, authTagSz;
+    word32 keySz = 0, ivSz = 0, authInSz = 0, authTagSz = 0;
+    jboolean keyIsCopy = JNI_FALSE;
 
-    key = getByteArray(env, key_object);
+    key = getByteArrayIsCopy(env, key_object, &keyIsCopy);
+    keySz = getByteArrayLength(env, key_object);
     iv = getByteArray(env, iv_object);
     authIn = getByteArray(env, authIn_object);
     authTag = getByteArray(env, authTag_object);
+
+    /* Initialize GMAC structure */
+    XMEMSET(&gmac, 0, sizeof(Gmac));
 
     if (key == NULL || iv == NULL || authIn == NULL || authTag == NULL) {
         ret = BAD_FUNC_ARG;
     }
 
     if (ret == 0) {
-        keySz = getByteArrayLength(env, key_object);
         ivSz = getByteArrayLength(env, iv_object);
         authInSz = getByteArrayLength(env, authIn_object);
         authTagSz = getByteArrayLength(env, authTag_object);
 
-        /* Initialize GMAC structure */
-        XMEMSET(&gmac, 0, sizeof(Gmac));
-
-        /* Set the key */
-        ret = wc_GmacSetKey(&gmac, key, keySz);
+        ret = wc_AesInit(&gmac.aes, NULL, INVALID_DEVID);
+        if (ret == 0) {
+            aesInited = 1;
+            ret = wc_GmacSetKey(&gmac, key, keySz);
+        }
 
         if (ret == 0) {
             /* Use a local buffer for the auth tag result to avoid
@@ -269,10 +278,15 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_AesGmac_wc_1Gmac(
            "authInSz=%d, authTag=%p, authTagSz=%d, ret=%d\n",
            key, keySz, iv, ivSz, authIn, authInSz, authTag, authTagSz, ret);
 
+    zeroizeByteArrayCopy(key, keySz, keyIsCopy);
     releaseByteArray(env, key_object, key, JNI_ABORT);
     releaseByteArray(env, iv_object, iv, JNI_ABORT);
     releaseByteArray(env, authIn_object, authIn, JNI_ABORT);
     releaseByteArray(env, authTag_object, authTag, JNI_ABORT);
+
+    if (aesInited) {
+        wc_AesFree(&gmac.aes);
+    }
 
     return ret;
 #else
@@ -288,32 +302,37 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_AesGmac_wc_1GmacVerify(
 #ifdef HAVE_AESGCM
     int ret = 0;
     Gmac gmac;
+    int aesInited = 0;
     byte* key = NULL;
     byte* iv = NULL;
     byte* authIn = NULL;
     byte* authTag = NULL;
-    word32 keySz, ivSz, authInSz, authTagSz;
+    word32 keySz = 0, ivSz = 0, authInSz = 0, authTagSz = 0;
+    jboolean keyIsCopy = JNI_FALSE;
 
-    key = getByteArray(env, key_object);
+    key = getByteArrayIsCopy(env, key_object, &keyIsCopy);
+    keySz = getByteArrayLength(env, key_object);
     iv = getByteArray(env, iv_object);
     authIn = getByteArray(env, authIn_object);
     authTag = getByteArray(env, authTag_object);
+
+    /* Initialize GMAC structure */
+    XMEMSET(&gmac, 0, sizeof(Gmac));
 
     if (key == NULL || iv == NULL || authIn == NULL || authTag == NULL) {
         ret = BAD_FUNC_ARG;
     }
 
     if (ret == 0) {
-        keySz = getByteArrayLength(env, key_object);
         ivSz = getByteArrayLength(env, iv_object);
         authInSz = getByteArrayLength(env, authIn_object);
         authTagSz = getByteArrayLength(env, authTag_object);
 
-        /* Initialize GMAC structure */
-        XMEMSET(&gmac, 0, sizeof(Gmac));
-
-        /* Set the key */
-        ret = wc_GmacSetKey(&gmac, key, keySz);
+        ret = wc_AesInit(&gmac.aes, NULL, INVALID_DEVID);
+        if (ret == 0) {
+            aesInited = 1;
+            ret = wc_GmacSetKey(&gmac, key, keySz);
+        }
 
         if (ret == 0) {
             /* Generate the expected tag and compare */
@@ -342,10 +361,15 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_AesGmac_wc_1GmacVerify(
            "authInSz=%d, authTag=%p, authTagSz=%d, ret=%d\n",
            key, keySz, iv, ivSz, authIn, authInSz, authTag, authTagSz, ret);
 
+    zeroizeByteArrayCopy(key, keySz, keyIsCopy);
     releaseByteArray(env, key_object, key, JNI_ABORT);
     releaseByteArray(env, iv_object, iv, JNI_ABORT);
     releaseByteArray(env, authIn_object, authIn, JNI_ABORT);
     releaseByteArray(env, authTag_object, authTag, JNI_ABORT);
+
+    if (aesInited) {
+        wc_AesFree(&gmac.aes);
+    }
 
     return ret;
 #else

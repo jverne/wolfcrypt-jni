@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -38,6 +38,7 @@ import java.util.Iterator;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.LinkedBlockingQueue;
 
 import com.wolfssl.wolfcrypt.Fips;
@@ -67,6 +68,43 @@ public class HmacTest {
     @Test
     public void constructorShouldNotInitializeNativeStruct() {
         assertEquals(NativeStruct.NULL, new Hmac().getNativeStruct());
+    }
+
+    @Test
+    public void hmacReleaseLifecycle() {
+        byte[] key = new byte[32];
+        byte[] data = new byte[64];
+
+        try {
+            /* Release before any setKey() must be a safe no-op */
+            Hmac unused = new Hmac();
+            unused.releaseNativeStruct();
+
+            /* Release after use, then re-key and produce the same MAC */
+            Hmac hmac = new Hmac();
+            hmac.setKey(Hmac.SHA256, key);
+            hmac.update(data);
+            byte[] mac1 = hmac.doFinal();
+
+            hmac.releaseNativeStruct();
+
+            hmac.setKey(Hmac.SHA256, key);
+            hmac.update(data);
+            byte[] mac2 = hmac.doFinal();
+            assertArrayEquals("MAC after release and re-key must match",
+                mac1, mac2);
+
+            /* Double release must not crash */
+            hmac.releaseNativeStruct();
+            hmac.releaseNativeStruct();
+        } catch (WolfCryptException e) {
+            if (e.getError() == WolfCryptError.NOT_COMPILED_IN) {
+                System.out.println("Hmac release test skipped: " +
+                    e.getError());
+            } else {
+                throw e;
+            }
+        }
     }
 
     @Test
@@ -169,6 +207,34 @@ public class HmacTest {
                 }
             }
         }
+    }
+
+    /*
+     * setKey() must not modify the caller's key array. The JNI layer zeroes
+     * only its own native copy of the key before release. This guards the
+     * JNI_ABORT release mode, the zeroed native copy must never be written
+     * back to the caller's array.
+     */
+    @Test
+    public void hmacSetKeyShouldNotModifyKey() {
+        byte[] key = new byte[32];
+        for (int i = 0; i < key.length; i++) {
+            key[i] = (byte)(0x41 + ((i * 7) % 26));
+        }
+        byte[] keyCopy = key.clone();
+
+        Hmac hmac = new Hmac();
+        try {
+            hmac.setKey(Hmac.SHA256, key);
+        } catch (WolfCryptException e) {
+            if (e.getError() == WolfCryptError.NOT_COMPILED_IN) {
+                return;
+            }
+            throw e;
+        }
+
+        assertArrayEquals("setKey must not modify caller key array",
+            keyCopy, key);
     }
 
     @Test
@@ -507,21 +573,17 @@ public class HmacTest {
                         failed = 1;
 
                     } finally {
+                        results.add(failed);
                         latch.countDown();
-                    }
-
-                    if (failed == 1) {
-                        results.add(1);
-                    }
-                    else {
-                        results.add(0);
                     }
                 }
             });
         }
 
         /* wait for all threads to complete */
-        latch.await();
+        assertTrue("timed out waiting for threads to finish",
+            latch.await(120, TimeUnit.SECONDS));
+        service.shutdown();
 
         /* Look for any failures that happened */
         Iterator<Integer> listIterator = results.iterator();

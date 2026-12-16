@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -34,6 +34,7 @@ import org.junit.runner.Description;
 
 import com.wolfssl.wolfcrypt.Sha;
 import com.wolfssl.wolfcrypt.WolfCrypt;
+import com.wolfssl.wolfcrypt.WolfCryptError;
 import com.wolfssl.wolfcrypt.Fips;
 
 import com.wolfssl.wolfcrypt.test.Util;
@@ -116,5 +117,26 @@ public class ShaFipsTest extends FipsTest {
 
             assertArrayEquals(expected, result);
         }
+    }
+
+    @Test
+    public void updateShouldRejectNegativeLenUsingByteArray() {
+        assertEquals(WolfCryptError.BAD_FUNC_ARG.getCode(),
+            Fips.ShaUpdate_fips(new Sha(), new byte[Sha.DIGEST_SIZE], -1));
+    }
+
+    @Test
+    public void finalShouldRejectUndersizedHashUsingByteArray() {
+        /* hash must hold Sha.DIGEST_SIZE bytes but the array is only 1 byte */
+        assertEquals(WolfCryptError.BAD_FUNC_ARG.getCode(),
+            Fips.ShaFinal_fips(new Sha(), new byte[1]));
+    }
+
+    @Test
+    public void finalShouldRejectUndersizedHashUsingByteBuffer() {
+        ByteBuffer smallHash = ByteBuffer.allocateDirect(1);
+
+        assertEquals(WolfCryptError.BAD_FUNC_ARG.getCode(),
+            Fips.ShaFinal_fips(new Sha(), smallHash));
     }
 }

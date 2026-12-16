@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -33,6 +33,7 @@ import org.junit.BeforeClass;
 
 import java.util.List;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.Set;
@@ -41,6 +42,10 @@ import java.io.File;
 import java.io.InputStream;
 import java.io.IOException;
 import java.io.FileInputStream;
+import java.util.Arrays;
+import java.nio.file.Paths;
+import java.nio.file.Files;
+import java.nio.charset.StandardCharsets;
 import java.io.FileNotFoundException;
 import java.security.Security;
 import java.security.Provider;
@@ -57,6 +62,8 @@ import java.security.cert.CertPath;
 import java.security.cert.CertPathValidator;
 import java.security.cert.CertPathValidatorResult;
 import java.security.cert.PKIXParameters;
+import java.security.cert.PKIXRevocationChecker;
+import java.security.cert.PKIXCertPathChecker;
 import java.security.cert.PKIXCertPathValidatorResult;
 import java.security.cert.CertificateException;
 import java.security.cert.CertPathValidatorException;
@@ -96,6 +103,7 @@ public class WolfCryptPKIXCertPathValidatorTest {
     protected static String caCertDer        = null; /* ca-cert.der */
     protected static String caEccCertDer     = null; /* ca-ecc-cert.der */
     protected static String crlDer           = null; /* crl.der */
+    protected static String crlRevoked       = null; /* crl.revoked */
 
     /* RSA-based cert chain with intermediates:
      * server/peer: server-int-cert.pem/der
@@ -207,6 +215,8 @@ public class WolfCryptPKIXCertPathValidatorTest {
 
         crlDer =
             certPre.concat("examples/certs/crl/crl.der");
+        crlRevoked =
+            certPre.concat("examples/certs/crl/crl.revoked");
     }
 
     /**
@@ -311,6 +321,312 @@ public class WolfCryptPKIXCertPathValidatorTest {
         CertPathValidatorResult result = cpv.validate(path, params);
 
         checkPKIXCertPathValidatorResult(result, caCert, certPubKey);
+    }
+
+    /* Build a single server-cert path validated against the RSA CA anchor. */
+    private CertPath singleServerCertPath(CertificateFactory certFactory)
+        throws Exception {
+
+        List<Certificate> certList = new ArrayList<>();
+        InputStream fis = new FileInputStream(serverCertDer);
+        certList.add(certFactory.generateCertificate(fis));
+        fis.close();
+        return certFactory.generateCertPath(certList);
+    }
+
+    /**
+     * PREFER_CRLS with NO_FALLBACK and no CRL source must fail closed with
+     * UNDETERMINED_REVOCATION_STATUS.
+     */
+    @Test
+    public void testPreferCrlsNoFallbackWithoutCrlFailsClosed()
+        throws Exception {
+
+        KeyStore store = createKeyStoreFromFile(jksCaServerRSA2048,
+            keyStorePass);
+        if (store == null || store.size() != 1) {
+            throw new Exception("Error creating KeyStore");
+        }
+
+        CertificateFactory certFactory =
+            CertificateFactory.getInstance("X.509");
+        CertPath path = singleServerCertPath(certFactory);
+        CertPathValidator cpv = CertPathValidator.getInstance("PKIX", provider);
+
+        PKIXRevocationChecker rc =
+            (PKIXRevocationChecker) cpv.getRevocationChecker();
+        rc.setOptions(EnumSet.of(PKIXRevocationChecker.Option.PREFER_CRLS,
+            PKIXRevocationChecker.Option.NO_FALLBACK));
+
+        PKIXParameters params = new PKIXParameters(store);
+        params.setRevocationEnabled(false);
+        params.addCertPathChecker(rc);
+
+        try {
+            cpv.validate(path, params);
+            fail("Validation should fail closed with no CRL source");
+        } catch (CertPathValidatorException e) {
+            assertEquals(BasicReason.UNDETERMINED_REVOCATION_STATUS,
+                e.getReason());
+        }
+    }
+
+    /**
+     * With SOFT_FAIL, the missing-CRL determination is soft, so validation
+     * completes instead of failing closed. The soft-fail exception is not
+     * asserted here because addCertPathChecker() clones rc, so it lands on
+     * the clone rather than rc.
+     */
+    @Test
+    public void testPreferCrlsNoFallbackWithoutCrlSoftFailPasses()
+        throws Exception {
+
+        KeyStore store = createKeyStoreFromFile(jksCaServerRSA2048,
+            keyStorePass);
+        if (store == null || store.size() != 1) {
+            throw new Exception("Error creating KeyStore");
+        }
+
+        CertificateFactory certFactory =
+            CertificateFactory.getInstance("X.509");
+        CertPath path = singleServerCertPath(certFactory);
+        CertPathValidator cpv =
+            CertPathValidator.getInstance("PKIX", provider);
+
+        PKIXRevocationChecker rc =
+            (PKIXRevocationChecker) cpv.getRevocationChecker();
+        rc.setOptions(EnumSet.of(PKIXRevocationChecker.Option.PREFER_CRLS,
+            PKIXRevocationChecker.Option.NO_FALLBACK,
+            PKIXRevocationChecker.Option.SOFT_FAIL));
+
+        PKIXParameters params = new PKIXParameters(store);
+        params.setRevocationEnabled(false);
+        params.addCertPathChecker(rc);
+
+        cpv.validate(path, params);
+    }
+
+    /**
+     * SOFT_FAIL with revocation enabled but no CRL source must also complete.
+     * Revocation turns on the native CRL check, so the missing-CRL path must
+     * disable it under SOFT_FAIL to avoid a hard CRL_MISSING failure.
+     */
+    @Test
+    public void testPreferCrlsNoFallbackRevocationEnabledSoftFailPasses()
+        throws Exception {
+
+        if (!WolfCrypt.CrlEnabled()) {
+            System.out.println("CertPathValidator revocation status test " +
+                "skipped, CRL not compiled in");
+            return;
+        }
+
+        KeyStore store = createKeyStoreFromFile(jksCaServerRSA2048,
+            keyStorePass);
+        if (store == null || store.size() != 1) {
+            throw new Exception("Error creating KeyStore");
+        }
+
+        CertificateFactory certFactory =
+            CertificateFactory.getInstance("X.509");
+        CertPath path = singleServerCertPath(certFactory);
+        CertPathValidator cpv = CertPathValidator.getInstance("PKIX", provider);
+
+        PKIXRevocationChecker rc =
+            (PKIXRevocationChecker) cpv.getRevocationChecker();
+        rc.setOptions(EnumSet.of(PKIXRevocationChecker.Option.PREFER_CRLS,
+            PKIXRevocationChecker.Option.NO_FALLBACK,
+            PKIXRevocationChecker.Option.SOFT_FAIL));
+
+        PKIXParameters params = new PKIXParameters(store);
+        params.setRevocationEnabled(true);
+        params.addCertPathChecker(rc);
+
+        cpv.validate(path, params);
+    }
+
+    /**
+     * Load a CRL from a file. Some CRL files carry a PEM text dump ahead
+     * of the PEM block, which not every CertificateFactory skips, so start
+     * at the PEM header when one is present.
+     */
+    private CRL crlFromFile(CertificateFactory certFactory, String path)
+        throws Exception {
+
+        byte[] data = Files.readAllBytes(Paths.get(path));
+        int begin = new String(data, StandardCharsets.US_ASCII)
+            .indexOf("-----BEGIN X509 CRL-----");
+
+        if (begin > 0) {
+            data = Arrays.copyOfRange(data, begin, data.length);
+        }
+        return certFactory.generateCRL(new ByteArrayInputStream(data));
+    }
+
+    /**
+     * Validate the single server cert with a PREFER_CRLS/NO_FALLBACK checker
+     * and the given CRL supplied through a CertStore.
+     */
+    private void validatePreferCrlsNoFallbackWithCrl(String crlPath,
+        boolean revocationEnabled) throws Exception {
+
+        KeyStore store = createKeyStoreFromFile(jksCaServerRSA2048,
+            keyStorePass);
+        if (store == null || store.size() != 1) {
+            throw new Exception("Error creating KeyStore");
+        }
+
+        CertificateFactory certFactory =
+            CertificateFactory.getInstance("X.509");
+        CertPath path = singleServerCertPath(certFactory);
+        CertPathValidator cpv = CertPathValidator.getInstance("PKIX", provider);
+
+        PKIXRevocationChecker rc =
+            (PKIXRevocationChecker) cpv.getRevocationChecker();
+        rc.setOptions(EnumSet.of(PKIXRevocationChecker.Option.PREFER_CRLS,
+            PKIXRevocationChecker.Option.NO_FALLBACK));
+
+        /* CRL files are issued by ca-cert.der, the root for server-cert */
+        Collection<CRL> crls = new HashSet<>();
+        crls.add(crlFromFile(certFactory, crlPath));
+        List<CertStore> certStores = new ArrayList<>();
+        certStores.add(CertStore.getInstance("Collection",
+            new CollectionCertStoreParameters(crls)));
+
+        PKIXParameters params = new PKIXParameters(store);
+        params.setCertStores(certStores);
+        params.setRevocationEnabled(revocationEnabled);
+        params.addCertPathChecker(rc);
+
+        cpv.validate(path, params);
+    }
+
+    /**
+     * Validate a server cert with a PREFER_CRLS checker that allows OCSP
+     * fallback, SOFT_FAIL set, and no CRL source.
+     */
+    private void validatePreferCrlsFallbackSoftFailWithoutCrl(
+        boolean revocationEnabled) throws Exception {
+
+        KeyStore store = createKeyStoreFromFile(jksCaServerRSA2048,
+            keyStorePass);
+        if (store == null || store.size() != 1) {
+            throw new Exception("Error creating KeyStore");
+        }
+
+        CertificateFactory certFactory =
+            CertificateFactory.getInstance("X.509");
+        CertPath path = singleServerCertPath(certFactory);
+        CertPathValidator cpv = CertPathValidator.getInstance("PKIX", provider);
+
+        PKIXRevocationChecker rc =
+            (PKIXRevocationChecker) cpv.getRevocationChecker();
+        rc.setOptions(EnumSet.of(PKIXRevocationChecker.Option.PREFER_CRLS,
+            PKIXRevocationChecker.Option.SOFT_FAIL));
+
+        PKIXParameters params = new PKIXParameters(store);
+        params.setRevocationEnabled(revocationEnabled);
+        params.addCertPathChecker(rc);
+
+        cpv.validate(path, params);
+    }
+
+    /**
+     * PREFER_CRLS with fallback allowed and no CRL source must not fail on
+     * a missing CRL, revocation is then determined by OCSP alone. With
+     * SOFT_FAIL an unreachable OCSP responder is not fatal, so validation
+     * should complete successfully.
+     */
+    @Test
+    public void testPreferCrlsFallbackWithoutCrlSoftFailPasses()
+        throws Exception {
+
+        if (!WolfCrypt.CrlEnabled()) {
+            System.out.println(
+                "PREFER_CRLS fallback test skipped, CRL not compiled in");
+            return;
+        }
+
+        validatePreferCrlsFallbackSoftFailWithoutCrl(false);
+    }
+
+    /**
+     * PREFER_CRLS with fallback allowed, SOFT_FAIL, no CRL source, and
+     * revocation enabled must not fail on the missing CRL, revocation is
+     * then determined only by OCSP.
+     */
+    @Test
+    public void testPreferCrlsFallbackEnabledWithoutCrlSoftFailPasses()
+        throws Exception {
+
+        if (!WolfCrypt.CrlEnabled()) {
+            System.out.println(
+                "PREFER_CRLS fallback test skipped, CRL not compiled in");
+            return;
+        }
+
+        validatePreferCrlsFallbackSoftFailWithoutCrl(true);
+    }
+
+    /**
+     * A PREFER_CRLS/NO_FALLBACK checker with CRLs actually loaded must still
+     * validate a non-revoked cert. The missing-CRL fail-closed path must not
+     * fire when a CRL source is present.
+     */
+    @Test
+    public void testPreferCrlsNoFallbackWithCrlValidates()
+        throws Exception {
+
+        if (!WolfCrypt.CrlEnabled()) {
+            System.out.println(
+                "PREFER_CRLS with CRL test skipped, CRL not compiled in");
+            return;
+        }
+
+        validatePreferCrlsNoFallbackWithCrl(crlDer, true);
+    }
+
+    /**
+     * A checker added with addCertPathChecker() applies irrespective of
+     * setRevocationEnabled(), so PREFER_CRLS with a CRL in the CertStores is
+     * a supported CRL-only setup even with revocation disabled.
+     */
+    @Test
+    public void testPreferCrlsNoFallbackRevocationDisabledWithCrlValidates()
+        throws Exception {
+
+        if (!WolfCrypt.CrlEnabled()) {
+            System.out.println(
+                "PREFER_CRLS with CRL test skipped, CRL not compiled in");
+            return;
+        }
+
+        validatePreferCrlsNoFallbackWithCrl(crlDer, false);
+    }
+
+    /**
+     * PREFER_CRLS with NO_FALLBACK, revocation disabled, and a CRL in the
+     * CertStores that revokes the server cert must fail validation, proving
+     * the supplied CRL is checked and not just ignored.
+     */
+    @Test
+    public void testPreferCrlsNoFallbackRevocationDisabledRevokedFails()
+        throws Exception {
+
+        if (!WolfCrypt.CrlEnabled()) {
+            System.out.println(
+                "PREFER_CRLS with CRL test skipped, CRL not compiled in");
+            return;
+        }
+
+        try {
+            validatePreferCrlsNoFallbackWithCrl(crlRevoked, false);
+            fail("Revoked cert should fail with revocation disabled and " +
+                "PREFER_CRLS");
+
+        } catch (CertPathValidatorException e) {
+            /* expected */
+        }
     }
 
     /**
@@ -593,6 +909,100 @@ public class WolfCryptPKIXCertPathValidatorTest {
         CertPathValidatorResult result = cpv.validate(path, params);
 
         checkPKIXCertPathValidatorResult(result, caCert, certPubKey);
+    }
+
+    /* Records init() direction and the order certs reach check().
+     * PKIXParameters clones registered checkers, clone() explicitly
+     * shares these references so results stay visible on the original. */
+    private static class RecordingCertPathChecker extends PKIXCertPathChecker {
+        List<X509Certificate> seen = new ArrayList<>();
+        boolean[] initForward = new boolean[] { true };
+
+        @Override
+        public Object clone() {
+            RecordingCertPathChecker copy = new RecordingCertPathChecker();
+            copy.seen = this.seen;
+            copy.initForward = this.initForward;
+            return copy;
+        }
+
+        @Override
+        public void init(boolean forward) {
+            this.initForward[0] = forward;
+            this.seen.clear();
+        }
+
+        @Override
+        public boolean isForwardCheckingSupported() {
+            return false;
+        }
+
+        @Override
+        public Set<String> getSupportedExtensions() {
+            return null;
+        }
+
+        @Override
+        public void check(Certificate cert, Collection<String> unresolved) {
+            seen.add((X509Certificate)cert);
+        }
+    }
+
+    /**
+     * Registered CertPathCheckers are initialized with init(false), so
+     * certs must be presented in reverse order, trust anchor side first.
+     */
+    @Test
+    public void testCertPathCheckerReverseOrder() throws Exception {
+
+        KeyStore store = null;
+        CertificateFactory certFactory = null;
+        InputStream fis = null;
+        Certificate cert = null;
+        List<Certificate> certList = new ArrayList<>();
+
+        store = createKeyStoreFromFile(jksCaServerRSA2048, keyStorePass);
+        if (store == null || store.size() != 1) {
+            throw new Exception("Error creating KeyStore");
+        }
+
+        /* Build cert chain, going from peer to last intermediate */
+        certFactory = CertificateFactory.getInstance("X.509");
+
+        fis = new FileInputStream(intRsaServerCertDer);
+        cert = certFactory.generateCertificate(fis);
+        certList.add(cert);
+        fis.close();
+
+        fis = new FileInputStream(intRsaInt2CertDer);
+        cert = certFactory.generateCertificate(fis);
+        certList.add(cert);
+        fis.close();
+
+        fis = new FileInputStream(intRsaInt1CertDer);
+        cert = certFactory.generateCertificate(fis);
+        certList.add(cert);
+        fis.close();
+
+        PKIXParameters params = new PKIXParameters(store);
+        params.setRevocationEnabled(false);
+
+        RecordingCertPathChecker recorder = new RecordingCertPathChecker();
+        params.addCertPathChecker(recorder);
+
+        CertPath path = certFactory.generateCertPath(certList);
+        CertPathValidator cpv =
+            CertPathValidator.getInstance("PKIX", provider);
+        cpv.validate(path, params);
+
+        assertFalse("checker must be initialized with forward false",
+            recorder.initForward[0]);
+        assertEquals("checker must see every cert in the path",
+            certList.size(), recorder.seen.size());
+        for (int j = 0; j < certList.size(); j++) {
+            assertEquals("checker cert order must be reverse of CertPath",
+                certList.get(certList.size() - 1 - j), recorder.seen.get(j));
+        }
     }
 
     /**
@@ -1438,6 +1848,134 @@ public class WolfCryptPKIXCertPathValidatorTest {
         }
     }
 
+    /* SHA1withRSA test chain (RSA 2048) for usage-qualifier constraint
+     * testing. CA is self-signed, EE is signed by the CA, both with
+     * SHA1withRSA. Valid 2026-07-15 through 2036-07-12. */
+    private static final String sha1TestCaPem =
+        "-----BEGIN CERTIFICATE-----\n" +
+        "MIIDTTCCAjWgAwIBAgIUZNwK3fw2T2OWCzdXOvIWGg1JhKUwDQYJKoZIhvcNAQEF\n" +
+        "BQAwNjEVMBMGA1UECgwMd29sZlNTTCBUZXN0MR0wGwYDVQQDDBR3b2xmSkNFIFNI\n" +
+        "QTEgVGVzdCBDQTAeFw0yNjA3MTUxOTQ1NDhaFw0zNjA3MTIxOTQ1NDhaMDYxFTAT\n" +
+        "BgNVBAoMDHdvbGZTU0wgVGVzdDEdMBsGA1UEAwwUd29sZkpDRSBTSEExIFRlc3Qg\n" +
+        "Q0EwggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQCbJGY3iHyVrp/qRzGa\n" +
+        "Vaaw/zJOXccpcRipgarox6Y8n/c/3JXQxRf/CbJF9aRNdeZXCdFEx+rjk42ANkgt\n" +
+        "gYW92QxYox3/kwKK9p8z0Sx+NQ6frV2CQrRcCnqrf9q2AR7lmMmIY0KbzHw/ONQ9\n" +
+        "GmsQwurafvqVKJawcm+aMoR81wTk2pOqosZizyGWfasMWh3IMj2i2/9QwskA3VV9\n" +
+        "x+6nTx2ro9/pb8qO7QF8bw4IaYdqGPv1QuaHAyjhIgkZnBqb57nLi/TxN7R5tHhm\n" +
+        "rN8iPSfRUlHvcpjEuPXSmOPVtlPWj0BTPzPHAHGjyq3w0sLjb32Tfq0jHa2AxI2e\n" +
+        "LQe9AgMBAAGjUzBRMB0GA1UdDgQWBBQo/AVZlIKOq/krmTg2gTNd7797ezAfBgNV\n" +
+        "HSMEGDAWgBQo/AVZlIKOq/krmTg2gTNd7797ezAPBgNVHRMBAf8EBTADAQH/MA0G\n" +
+        "CSqGSIb3DQEBBQUAA4IBAQAbH5ciuh+DKqFk8p6QkJDLnnNKJbiU2UKAaZA4TwLQ\n" +
+        "uLdHtjKK2VBK9LFVnJ+bULKEc2ceGATssQ/N6QjpOIQEMdAqGvzRhLZv6kAqqe8M\n" +
+        "2i1IFwYZX7Y3Ol1gn7vhzuS76AuHc4W/vrrmQQApGB6SioLP8f0HRD0erGmpVzvu\n" +
+        "dS1P3so8BLUGcZtCJIJBk/jin1c7POlsvUwn1wrGC1gXutqvKlKYaC+siJcozJlk\n" +
+        "4tFUUwgopN7CPlQYM6RHY+DWriW6rmEQp+ABUAbw6kLDtBs4h1CWBjeJklYEObH7\n" +
+        "nH5HCzZCPTjKQ8qvQNiW4xl4ZxfjItY0Ij3AvIZIZ1ug\n" +
+        "-----END CERTIFICATE-----\n";
+
+    private static final String sha1TestEePem =
+        "-----BEGIN CERTIFICATE-----\n" +
+        "MIIDPDCCAiSgAwIBAgIUGqf56ThWW7atVoAWjObdEdvf0pYwDQYJKoZIhvcNAQEF\n" +
+        "BQAwNjEVMBMGA1UECgwMd29sZlNTTCBUZXN0MR0wGwYDVQQDDBR3b2xmSkNFIFNI\n" +
+        "QTEgVGVzdCBDQTAeFw0yNjA3MTUxOTQ1NDhaFw0zNjA3MTIxOTQ1NDhaMDYxFTAT\n" +
+        "BgNVBAoMDHdvbGZTU0wgVGVzdDEdMBsGA1UEAwwUd29sZkpDRSBTSEExIFRlc3Qg\n" +
+        "RUUwggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQCHSuxiOy8OE0UaTEHL\n" +
+        "EmpiXS2qGsGFhNhzfz9CgnmTs8rWWM4zexxoOjtM2n7+Y8oLnqIPNeMtqNaG4fm+\n" +
+        "bzggPkUsTL3OFETCyZyEat1t5YGJ/zufBVeF4I9xUDiqXLHK/g43uf4l2Jy4hulf\n" +
+        "gQImauE7a3hdNRKLFtcIgRX17nQrVsUrZ9yPalwaBtXq8HLApph+KNjqWf2k/k35\n" +
+        "IGg+zfIqogvy73492/btevCXeeW0a/lt0DJJ+9aOw8RWri0y14A+B+eA467JWWHo\n" +
+        "zwFjux5xPuxHnnPxf9/3QCmdel3O7aqcWywM7gAIDqv0uQ1gaBZkSZDMsv8VRq+W\n" +
+        "/fPbAgMBAAGjQjBAMB0GA1UdDgQWBBTZhVCfOJkNWRyZ8dnXV7Q4GnKUmDAfBgNV\n" +
+        "HSMEGDAWgBQo/AVZlIKOq/krmTg2gTNd7797ezANBgkqhkiG9w0BAQUFAAOCAQEA\n" +
+        "iDgnhsDpvkMeAMjreTq8Cnm9PMBfULAlxoOgzcSrecgi6ZLsROGiK97hX34mUaX3\n" +
+        "jatTDOpSRpPHeWxGOgKytXhmsHxkXeaZbn2AG3aWsWEZ9MjGVtmo2v8gL/64O3Tq\n" +
+        "sDZgZlENw0X05iGhOebSZwWHAXblieTqI30w69nJcChTit8F6nyvbatiykPknnGW\n" +
+        "/EVlicBy0C2rGyGB0lt4KCcTKdmvRe0FjhqTCHeZ5aR+Glt6bMJVH2qXWL37AZ7B\n" +
+        "wV3u7i1H44KXIxliMXOWEgV+fUmBjLAB+1rgLF19wmlPhMujwCgE/tLJMGM+gHO/\n" +
+        "MRwbWhzWQ3ULF/oy96RYpA==\n" +
+        "-----END CERTIFICATE-----\n";
+
+    /**
+     * Usage-qualified SHA1 entries in jdk.certpath.disabledAlgorithms
+     * (JDK factory default form) must not reject a SHA1-signed chain during
+     * CertPath validation. A bare SHA1 entry must still reject it.
+     */
+    @Test
+    public void testUsageQualifiedSHA1AllowedForCertPath() throws Exception {
+
+        String origProperty = null;
+        CertificateFactory cf = null;
+        X509Certificate caCert = null;
+        X509Certificate eeCert = null;
+        Set<TrustAnchor> anchors = null;
+        PKIXParameters params = null;
+        CertPath path = null;
+        CertPathValidator validator = null;
+
+        /* Save original security property value */
+        origProperty = Security.getProperty(
+            "jdk.certpath.disabledAlgorithms");
+
+        try {
+            cf = CertificateFactory.getInstance("X.509");
+            caCert = (X509Certificate)cf.generateCertificate(
+                new ByteArrayInputStream(sha1TestCaPem.getBytes()));
+            eeCert = (X509Certificate)cf.generateCertificate(
+                new ByteArrayInputStream(sha1TestEePem.getBytes()));
+
+            anchors = new HashSet<TrustAnchor>();
+            anchors.add(new TrustAnchor(caCert, null));
+
+            params = new PKIXParameters(anchors);
+            params.setRevocationEnabled(false);
+
+            /* Fixed date inside the chain validity window (2027-01-01
+             * UTC), keeps the test independent of wall clock and timezone */
+            params.setDate(new Date(1798761600000L));
+
+            List<Certificate> certList = new ArrayList<Certificate>();
+            certList.add(eeCert);
+            path = cf.generateCertPath(certList);
+
+            validator = CertPathValidator.getInstance("PKIX", "wolfJCE");
+
+            /* JDK factory default form: SHA1 disabled only for TLS server
+             * chains anchored to a JDK-shipped CA and for signed JARs,
+             * neither of which applies here. Validation must succeed. */
+            Security.setProperty("jdk.certpath.disabledAlgorithms",
+                "MD2, MD5, SHA1 jdkCA & usage TLSServer, " +
+                "RSA keySize < 1024, DSA keySize < 1024, " +
+                "EC keySize < 224, include jdk.disabled.namedCurves, " +
+                "SHA1 usage SignedJAR & denyAfter 2019-01-01");
+
+            assertNotNull("SHA1 chain should validate under usage-" +
+                "qualified disabled entries",
+                validator.validate(path, params));
+
+            /* A bare SHA1 entry must still reject the chain */
+            Security.setProperty("jdk.certpath.disabledAlgorithms", "SHA1");
+
+            try {
+                validator.validate(path, params);
+                fail("Expected CertPathValidatorException for bare " +
+                     "SHA1 disabled algorithm");
+            } catch (CertPathValidatorException cpve) {
+                assertEquals("Expected BasicReason.ALGORITHM_CONSTRAINED",
+                    BasicReason.ALGORITHM_CONSTRAINED, cpve.getReason());
+            }
+
+        } finally {
+            /* Restore original security property */
+            if (origProperty != null) {
+                Security.setProperty("jdk.certpath.disabledAlgorithms",
+                    origProperty);
+            }
+            else {
+                Security.setProperty("jdk.certpath.disabledAlgorithms", "");
+            }
+        }
+    }
+
     @Test
     public void testAlgorithmConstraintsRejectsRSA() throws Exception {
 
@@ -1824,6 +2362,96 @@ public class WolfCryptPKIXCertPathValidatorTest {
             assertEquals("Expected BasicReason.UNDETERMINED_REVOCATION_STATUS",
                 BasicReason.UNDETERMINED_REVOCATION_STATUS, e.getReason());
         }
+    }
+
+    /**
+     * PREFER_CRLS/NO_FALLBACK with revocation enabled and a CertStore that
+     * loads no matching CRL (loadedCount == 0) must fail closed.
+     */
+    @Test
+    public void testPreferCrlsNoFallbackEmptyCertStoreFailsClosed()
+        throws Exception {
+
+        if (!WolfCrypt.CrlEnabled()) {
+            System.out.println("CertPathValidator revocation status test " +
+                "skipped, CRL not compiled in");
+            return;
+        }
+
+        KeyStore store = createKeyStoreFromFile(jksCaServerRSA2048,
+            keyStorePass);
+        if (store == null || store.size() != 1) {
+            throw new Exception("Error creating KeyStore");
+        }
+
+        CertificateFactory certFactory =
+            CertificateFactory.getInstance("X.509");
+        CertPath path = singleServerCertPath(certFactory);
+        CertPathValidator cpv = CertPathValidator.getInstance("PKIX", provider);
+
+        PKIXRevocationChecker rc =
+            (PKIXRevocationChecker) cpv.getRevocationChecker();
+        rc.setOptions(EnumSet.of(PKIXRevocationChecker.Option.PREFER_CRLS,
+            PKIXRevocationChecker.Option.NO_FALLBACK));
+
+        PKIXParameters params = new PKIXParameters(store);
+        params.setRevocationEnabled(true);
+        params.addCertPathChecker(rc);
+        /* Non-empty store list holding no matching CRL drives loadedCount 0 */
+        List<CertStore> certStores = new ArrayList<>();
+        certStores.add(CertStore.getInstance("Collection",
+            new CollectionCertStoreParameters(new HashSet<CRL>())));
+        params.setCertStores(certStores);
+
+        try {
+            cpv.validate(path, params);
+            fail("Expected UNDETERMINED_REVOCATION_STATUS");
+        } catch (CertPathValidatorException e) {
+            assertEquals(BasicReason.UNDETERMINED_REVOCATION_STATUS,
+                e.getReason());
+        }
+    }
+
+    /**
+     * Same as above with SOFT_FAIL, validation must complete because the
+     * missing-CRL path disables the native CRL check.
+     */
+    @Test
+    public void testPreferCrlsNoFallbackEmptyCertStoreSoftFailPasses()
+        throws Exception {
+
+        if (!WolfCrypt.CrlEnabled()) {
+            System.out.println("CertPathValidator revocation status test " +
+                "skipped, CRL not compiled in");
+            return;
+        }
+
+        KeyStore store = createKeyStoreFromFile(jksCaServerRSA2048,
+            keyStorePass);
+        if (store == null || store.size() != 1) {
+            throw new Exception("Error creating KeyStore");
+        }
+
+        CertificateFactory certFactory =
+            CertificateFactory.getInstance("X.509");
+        CertPath path = singleServerCertPath(certFactory);
+        CertPathValidator cpv = CertPathValidator.getInstance("PKIX", provider);
+
+        PKIXRevocationChecker rc =
+            (PKIXRevocationChecker) cpv.getRevocationChecker();
+        rc.setOptions(EnumSet.of(PKIXRevocationChecker.Option.PREFER_CRLS,
+            PKIXRevocationChecker.Option.NO_FALLBACK,
+            PKIXRevocationChecker.Option.SOFT_FAIL));
+
+        PKIXParameters params = new PKIXParameters(store);
+        params.setRevocationEnabled(true);
+        params.addCertPathChecker(rc);
+        List<CertStore> certStores = new ArrayList<>();
+        certStores.add(CertStore.getInstance("Collection",
+            new CollectionCertStoreParameters(new HashSet<CRL>())));
+        params.setCertStores(certStores);
+
+        cpv.validate(path, params);
     }
 
     /**

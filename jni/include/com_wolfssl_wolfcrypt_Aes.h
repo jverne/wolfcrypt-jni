@@ -9,6 +9,8 @@ extern "C" {
 #endif
 #undef com_wolfssl_wolfcrypt_Aes_NULL
 #define com_wolfssl_wolfcrypt_Aes_NULL 0LL
+#undef com_wolfssl_wolfcrypt_Aes_PKCS7_MAX_BLOCK_SIZE
+#define com_wolfssl_wolfcrypt_Aes_PKCS7_MAX_BLOCK_SIZE 255L
 #undef com_wolfssl_wolfcrypt_Aes_KEY_SIZE_128
 #define com_wolfssl_wolfcrypt_Aes_KEY_SIZE_128 16L
 #undef com_wolfssl_wolfcrypt_Aes_KEY_SIZE_192
@@ -27,6 +29,14 @@ extern "C" {
  * Signature: ()J
  */
 JNIEXPORT jlong JNICALL Java_com_wolfssl_wolfcrypt_Aes_mallocNativeStruct_1internal
+  (JNIEnv *, jobject);
+
+/*
+ * Class:     com_wolfssl_wolfcrypt_Aes
+ * Method:    wc_AesFree
+ * Signature: ()V
+ */
+JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Aes_wc_1AesFree
   (JNIEnv *, jobject);
 
 /*

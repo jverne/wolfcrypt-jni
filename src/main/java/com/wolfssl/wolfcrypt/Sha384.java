@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -48,6 +48,7 @@ public class Sha384 extends MessageDigest implements Cloneable {
         int len);
     private native void native_final_internal(ByteBuffer hash, int offset);
     private native void native_final_internal(byte[] hash);
+    private native void native_free_internal();
 
     /**
      * Malloc native JNI Sha384 structure
@@ -80,6 +81,16 @@ public class Sha384 extends MessageDigest implements Cloneable {
                 update(this.initialData);
                 this.initialData = null;
             }
+        }
+    }
+
+    /**
+     * Free native WC_SHA384 struct resources using wc_Sha384Free()
+     */
+    protected void native_free() {
+
+        synchronized (pointerLock) {
+            native_free_internal();
         }
     }
 

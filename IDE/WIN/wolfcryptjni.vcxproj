@@ -40,9 +40,11 @@
     <ClInclude Include="..\..\jni\include\com_wolfssl_wolfcrypt_AesCmac.h" />
     <ClInclude Include="..\..\jni\include\com_wolfssl_wolfcrypt_AesCtr.h" />
     <ClInclude Include="..\..\jni\include\com_wolfssl_wolfcrypt_AesCts.h" />
+    <ClInclude Include="..\..\jni\include\com_wolfssl_wolfcrypt_AesXts.h" />
     <ClInclude Include="..\..\jni\include\com_wolfssl_wolfcrypt_AesEcb.h" />
     <ClInclude Include="..\..\jni\include\com_wolfssl_wolfcrypt_AesGcm.h" />
     <ClInclude Include="..\..\jni\include\com_wolfssl_wolfcrypt_AesGmac.h" />
+    <ClInclude Include="..\..\jni\include\com_wolfssl_wolfcrypt_AesKeyWrap.h" />
     <ClInclude Include="..\..\jni\include\com_wolfssl_wolfcrypt_AesOfb.h" />
     <ClInclude Include="..\..\jni\include\com_wolfssl_wolfcrypt_Asn.h" />
     <ClInclude Include="..\..\jni\include\com_wolfssl_wolfcrypt_Chacha.h" />
@@ -58,6 +60,7 @@
     <ClInclude Include="..\..\jni\include\com_wolfssl_wolfcrypt_Hmac_hashType.h" />
     <ClInclude Include="..\..\jni\include\com_wolfssl_wolfcrypt_Logging.h" />
     <ClInclude Include="..\..\jni\include\com_wolfssl_wolfcrypt_Md5.h" />
+    <ClInclude Include="..\..\jni\include\com_wolfssl_wolfcrypt_MlKem.h" />
     <ClInclude Include="..\..\jni\include\com_wolfssl_wolfcrypt_NativeStruct.h" />
     <ClInclude Include="..\..\jni\include\com_wolfssl_wolfcrypt_Rng.h" />
     <ClInclude Include="..\..\jni\include\com_wolfssl_wolfcrypt_Rsa.h" />
@@ -77,11 +80,14 @@
     <ClCompile Include="..\..\jni\jni_aes.c" />
     <ClCompile Include="..\..\jni\jni_aesccm.c" />
     <ClCompile Include="..\..\jni\jni_aescmac.c" />
+    <ClCompile Include="..\..\jni\jni_aescfb.c" />
     <ClCompile Include="..\..\jni\jni_aesctr.c" />
     <ClCompile Include="..\..\jni\jni_aescts.c" />
+    <ClCompile Include="..\..\jni\jni_aesxts.c" />
     <ClCompile Include="..\..\jni\jni_aesecb.c" />
     <ClCompile Include="..\..\jni\jni_aesgcm.c" />
     <ClCompile Include="..\..\jni\jni_aesgmac.c" />
+    <ClCompile Include="..\..\jni\jni_aeskeywrap.c" />
     <ClCompile Include="..\..\jni\jni_aesofb.c" />
     <ClCompile Include="..\..\jni\jni_asn.c" />
     <ClCompile Include="..\..\jni\jni_chacha.c" />
@@ -90,22 +96,29 @@
     <ClCompile Include="..\..\jni\jni_dh.c" />
     <ClCompile Include="..\..\jni\jni_ecc.c" />
     <ClCompile Include="..\..\jni\jni_ed25519.c" />
+    <ClCompile Include="..\..\jni\jni_ed448.c" />
     <ClCompile Include="..\..\jni\jni_error.c" />
     <ClCompile Include="..\..\jni\jni_feature_detect.c" />
     <ClCompile Include="..\..\jni\jni_fips.c" />
     <ClCompile Include="..\..\jni\jni_hmac.c" />
     <ClCompile Include="..\..\jni\jni_jce_wolfsslkeystore.c" />
+    <ClCompile Include="..\..\jni\jni_lms.c" />
     <ClCompile Include="..\..\jni\jni_logging.c" />
     <ClCompile Include="..\..\jni\jni_md5.c" />
+    <ClCompile Include="..\..\jni\jni_mldsa.c" />
+    <ClCompile Include="..\..\jni\jni_mlkem.c" />
+    <ClCompile Include="..\..\jni\jni_slhdsa.c" />
     <ClCompile Include="..\..\jni\jni_native_struct.c" />
     <ClCompile Include="..\..\jni\jni_pwdbased.c" />
     <ClCompile Include="..\..\jni\jni_rng.c" />
     <ClCompile Include="..\..\jni\jni_rsa.c" />
     <ClCompile Include="..\..\jni\jni_sha.c" />
+    <ClCompile Include="..\..\jni\jni_shake.c" />
     <ClCompile Include="..\..\jni\jni_wolfcrypt.c" />
     <ClCompile Include="..\..\jni\jni_wolfobject.c" />
     <ClCompile Include="..\..\jni\jni_wolfssl_cert_manager.c" />
     <ClCompile Include="..\..\jni\jni_wolfssl_x509_store_ctx.c" />
+    <ClCompile Include="..\..\jni\jni_xmss.c" />
   </ItemGroup>
   <PropertyGroup Label="Globals">
     <VCProjectVersion>16.0</VCProjectVersion>

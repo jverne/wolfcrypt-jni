@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -25,7 +25,9 @@
 #elif !defined(__ANDROID__)
     #include <wolfssl/options.h>
 #endif
+#include <wolfssl/version.h>
 #include <wolfssl/wolfcrypt/types.h>
+#include <wolfssl/wolfcrypt/memory.h>
 
 #include <com_wolfssl_wolfcrypt_NativeStruct.h>
 #include <wolfcrypt_jni_NativeStruct.h>
@@ -44,7 +46,8 @@ JavaVM* g_vm = NULL;
 extern int wolfSSL_CertManager_init(void);
 extern void wolfSSL_CertManager_cleanup(void);
 
-/* Forward declaration for FIPS callback cleanup */
+/* Forward declarations for FIPS callback mutex init/cleanup */
+extern int wolfCrypt_JNI_FipsCb_init(void);
 extern void wolfCrypt_JNI_FipsCb_cleanup(JNIEnv* env);
 
 /* called when native library is loaded */
@@ -58,6 +61,15 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved)
     /* Initialize WolfSSLCertManager global mutex for thread-safe callback
      * handling. Done here so it is before any CertManager ops happen. */
     if (wolfSSL_CertManager_init() != 0) {
+        g_vm = NULL;
+        return JNI_ERR;
+    }
+
+    /* Initialize FIPS callback mutex for thread-safe error callback handling.
+     * No-op in non-FIPS builds. */
+    if (wolfCrypt_JNI_FipsCb_init() != 0) {
+        wolfSSL_CertManager_cleanup();
+        g_vm = NULL;
         return JNI_ERR;
     }
 
@@ -111,18 +123,24 @@ void* getNativeStruct(JNIEnv* env, jobject this)
         class = (*env)->GetObjectClass(env, this);
         field = (*env)->GetFieldID(env, class, "pointer", "J");
 
-        /* GetFieldID may throw exception */
-        if ((*env)->ExceptionOccurred(env)) {
-            (*env)->ExceptionDescribe(env);
-            (*env)->ExceptionClear(env);
-
-        } else {
-            nativeStruct = (*env)->GetLongField(env, this, field);
+        /* GetFieldID() may throw or return NULL. Leave any exception pending
+         * so the caller sees the original error, and never use an unresolved
+         * field ID below. */
+        if ((field == NULL) || ((*env)->ExceptionOccurred(env))) {
+            return NULL;
         }
+
+        nativeStruct = (*env)->GetLongField(env, this, field);
 
         if (nativeStruct == 0) {
             /* Try to initialize Java NativeStruct */
             initializeNativeStruct(env, this);
+
+            /* initializeNativeStruct() may leave a pending exception, do
+             * not access field again with exception pending. */
+            if ((*env)->ExceptionOccurred(env)) {
+                return NULL;
+            }
 
             /* Try to get again, sanity check */
             nativeStruct = (*env)->GetLongField(env, this, field);
@@ -200,6 +218,54 @@ byte* getByteArray(JNIEnv* env, jbyteArray array)
     return array ? (byte*)(*env)->GetByteArrayElements(env, array, NULL) : NULL;
 }
 
+/* Same as getByteArray() but also returns the JNI isCopy flag. Flag is
+ * set to JNI_FALSE first so it is defined even when array is NULL */
+byte* getByteArrayIsCopy(JNIEnv* env, jbyteArray array, jboolean* isCopy)
+{
+    if (isCopy != NULL) {
+        *isCopy = JNI_FALSE;
+    }
+    return array ?
+        (byte*)(*env)->GetByteArrayElements(env, array, isCopy) : NULL;
+}
+
+/* Zeroize native copy of a sensitive array before JNI_ABORT release.
+ * Skip pinned arrays, they alias the caller's live Java array */
+void zeroizeByteArrayCopy(byte* buf, word32 sz, jboolean isCopy)
+{
+    if (buf != NULL && isCopy == JNI_TRUE) {
+    #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+        !defined(WOLFSSL_NO_FORCE_ZERO)
+        wc_ForceZero(buf, sz);
+    #else
+        XMEMSET(buf, 0, sz);
+    #endif
+    }
+}
+
+/* Release a byte array. A JNI copy is committed unless abort is set and
+ * zeroized before it is freed, a pinned array is released as is */
+void releaseByteArrayZeroize(JNIEnv* env, jbyteArray array, byte* elements,
+    word32 sz, jboolean isCopy, jint abort)
+{
+    if (env == NULL || array == NULL || elements == NULL) {
+        return;
+    }
+
+    if (isCopy != JNI_TRUE) {
+        releaseByteArray(env, array, elements, abort);
+        return;
+    }
+
+    if (!abort) {
+        (*env)->ReleaseByteArrayElements(env, array, (jbyte*)elements,
+            JNI_COMMIT);
+    }
+
+    zeroizeByteArrayCopy(elements, sz, isCopy);
+    (*env)->ReleaseByteArrayElements(env, array, (jbyte*)elements, JNI_ABORT);
+}
+
 void releaseByteArray(JNIEnv* env, jbyteArray array, byte* elements, jint abort)
 {
     if ((env != NULL) && (array != NULL) && (elements != NULL)) {
@@ -211,6 +277,37 @@ void releaseByteArray(JNIEnv* env, jbyteArray array, byte* elements, jint abort)
 word32 getByteArrayLength(JNIEnv* env, jbyteArray array)
 {
     return array ? (*env)->GetArrayLength(env, array) : 0;
+}
+
+/* Zeroize sensitive buffer 'buf' of size 'sz' bytes, using wc_ForceZero
+ * when available, otherwise XMEMSET. */
+#if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && !defined(WOLFSSL_NO_FORCE_ZERO)
+    #define WC_JNI_FORCE_ZERO(buf, sz) wc_ForceZero((buf), (sz))
+#else
+    #define WC_JNI_FORCE_ZERO(buf, sz) XMEMSET((buf), 0, (sz))
+#endif
+
+/* Pin secret input array elements, capturing if JVM returned a copy */
+byte* getSecretByteArray(JNIEnv* env, jbyteArray array, jboolean* isCopy)
+{
+    *isCopy = JNI_FALSE;
+
+    if (array == NULL) {
+        return NULL;
+    }
+
+    return (byte*)(*env)->GetByteArrayElements(env, array, isCopy);
+}
+
+/* Zero a pinned copy of secret input, then release without copy back. */
+void releaseSecretByteArray(JNIEnv* env, jbyteArray array,
+    byte* elements, word32 len, jboolean isCopy)
+{
+    if (elements != NULL && isCopy == JNI_TRUE) {
+        WC_JNI_FORCE_ZERO(elements, len);
+    }
+
+    releaseByteArray(env, array, elements, JNI_ABORT);
 }
 
 void initializeNativeStruct(JNIEnv* env, jobject obj)

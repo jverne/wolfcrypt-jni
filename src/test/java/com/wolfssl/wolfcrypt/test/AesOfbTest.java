@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -135,6 +135,21 @@ public class AesOfbTest {
             /* test must throw */
         }
 
+        /* wc_AesSetKey reads AES block size iv bytes, reject a short iv */
+        try {
+            aesOfb.setKey(KEY_128, new byte[1]);
+            fail("undersized iv should be rejected.");
+        } catch (WolfCryptException e) {
+            /* test must throw */
+        }
+
+        try {
+            aesOfb.setKey(KEY_128, new byte[AesOfb.BLOCK_SIZE + 1]);
+            fail("oversized iv should be rejected.");
+        } catch (WolfCryptException e) {
+            /* test must throw */
+        }
+
         aesOfb.setKey(KEY_128, IV_128);
         aesOfb.releaseNativeStruct();
 
@@ -205,6 +220,25 @@ public class AesOfbTest {
                          PLAINTEXT_128, decrypted);
 
         aesOfb.releaseNativeStruct();
+    }
+
+    /**
+     * A DECRYPT_MODE key schedule must still recover ciphertext produced
+     * under ENCRYPT_MODE.
+     */
+    @Test
+    public void aes128OfbDecryptModeSetKeyRoundTrip() {
+        AesOfb enc = new AesOfb();
+        enc.setKey(KEY_128, IV_128, AesOfb.ENCRYPT_MODE);
+        byte[] ciphertext = enc.encrypt(PLAINTEXT_128);
+        assertArrayEquals(CIPHERTEXT_128, ciphertext);
+        enc.releaseNativeStruct();
+
+        AesOfb dec = new AesOfb();
+        dec.setKey(KEY_128, IV_128, AesOfb.DECRYPT_MODE);
+        byte[] decrypted = dec.decrypt(ciphertext);
+        assertArrayEquals(PLAINTEXT_128, decrypted);
+        dec.releaseNativeStruct();
     }
 
     @Test

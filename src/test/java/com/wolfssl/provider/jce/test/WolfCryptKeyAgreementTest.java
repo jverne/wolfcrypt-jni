@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -24,6 +24,7 @@ package com.wolfssl.provider.jce.test;
 import static org.junit.Assert.*;
 import org.junit.Test;
 import org.junit.Rule;
+import org.junit.Assume;
 import org.junit.rules.TestRule;
 import org.junit.rules.TestWatcher;
 import org.junit.runner.Description;
@@ -48,6 +49,9 @@ import javax.crypto.ShortBufferException;
 import javax.crypto.SecretKey;
 import javax.crypto.Cipher;
 import javax.crypto.spec.DHParameterSpec;
+import javax.crypto.interfaces.DHPublicKey;
+
+import java.math.BigInteger;
 
 import java.security.Security;
 import java.security.Provider;
@@ -63,11 +67,20 @@ import java.security.SecureRandom;
 import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.InvalidAlgorithmParameterException;
+import java.security.KeyFactory;
+import java.security.interfaces.ECPublicKey;
 import java.security.spec.InvalidParameterSpecException;
 import java.security.spec.ECGenParameterSpec;
+import java.security.spec.ECParameterSpec;
+import java.security.spec.ECPoint;
+import java.security.spec.ECPublicKeySpec;
+import java.security.spec.EllipticCurve;
+import java.security.spec.ECFieldFp;
 
 import com.wolfssl.wolfcrypt.Ecc;
 import com.wolfssl.wolfcrypt.Fips;
+import com.wolfssl.wolfcrypt.Dh;
+import com.wolfssl.wolfcrypt.FeatureDetect;
 import com.wolfssl.provider.jce.WolfCryptProvider;
 import com.wolfssl.wolfcrypt.test.TimedTestWatcher;
 
@@ -174,6 +187,11 @@ public class WolfCryptKeyAgreementTest {
 
         /* try to get all available options we expect to have */
         for (int i = 0; i < wolfJCEAlgos.length; i++) {
+            if (wolfJCEAlgos[i].equals("DiffieHellman") &&
+                !FeatureDetect.DhEnabled()) {
+                /* skip DH if not compiled in native wolfSSL */
+                continue;
+            }
             KeyAgreement.getInstance(wolfJCEAlgos[i], "wolfJCE");
         }
 
@@ -336,6 +354,175 @@ public class WolfCryptKeyAgreementTest {
 
         assertEquals(secretA2Sz, secretCSz);
         assertArrayEquals(secretA2, secretC);
+    }
+
+    /**
+     * Test that generateSecret() rejects a negative output offset with
+     * ShortBufferException and stays usable afterwards.
+     */
+    @Test
+    public void testDHGenerateSecretNegativeOffset()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               InvalidKeyException, InvalidAlgorithmParameterException,
+               ShortBufferException {
+
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
+
+        byte[][] pg = Dh.getNamedDhParams(Dh.WC_FFDHE_2048);
+        BigInteger p = new BigInteger(1, pg[0]);
+        BigInteger g = new BigInteger(1, pg[1]);
+
+        KeyPairGenerator keyGen =
+            KeyPairGenerator.getInstance("DH", "wolfJCE");
+        keyGen.initialize(new DHParameterSpec(p, g));
+        KeyPair aPair = keyGen.generateKeyPair();
+        KeyPair bPair = keyGen.generateKeyPair();
+
+        KeyAgreement aKeyAgree = KeyAgreement.getInstance("DH", "wolfJCE");
+        KeyAgreement bKeyAgree = KeyAgreement.getInstance("DH", "wolfJCE");
+        aKeyAgree.init(aPair.getPrivate());
+        bKeyAgree.init(bPair.getPrivate());
+        aKeyAgree.doPhase(bPair.getPublic(), true);
+        bKeyAgree.doPhase(aPair.getPublic(), true);
+
+        byte secretA[] = new byte[256];
+        byte secretB[] = new byte[256];
+
+        try {
+            aKeyAgree.generateSecret(secretA, -1);
+            fail("Negative offset should throw ShortBufferException");
+        } catch (ShortBufferException e) {
+            /* expected */
+        }
+
+        /* object must remain usable after rejected offset */
+        int secretASz = aKeyAgree.generateSecret(secretA, 0);
+        int secretBSz = bKeyAgree.generateSecret(secretB, 0);
+        assertEquals(secretASz, secretBSz);
+        assertArrayEquals(secretA, secretB);
+    }
+
+    @Test
+    public void testDHKeyAgreementWithExplicitParams()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               InvalidKeyException, InvalidAlgorithmParameterException {
+
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
+
+        byte[][] pg = Dh.getNamedDhParams(Dh.WC_FFDHE_2048);
+        BigInteger p = new BigInteger(1, pg[0]);
+        BigInteger g = new BigInteger(1, pg[1]);
+        DHParameterSpec dhParams = new DHParameterSpec(p, g);
+
+        KeyPairGenerator keyGen =
+            KeyPairGenerator.getInstance("DH", "wolfJCE");
+        keyGen.initialize(dhParams);
+        KeyPair aPair = keyGen.generateKeyPair();
+        KeyPair bPair = keyGen.generateKeyPair();
+
+        /* init() with explicit DHParameterSpec must import private key */
+        KeyAgreement aKeyAgree = KeyAgreement.getInstance("DH", "wolfJCE");
+        KeyAgreement bKeyAgree = KeyAgreement.getInstance("DH", "wolfJCE");
+        aKeyAgree.init(aPair.getPrivate(), dhParams);
+        bKeyAgree.init(bPair.getPrivate(), dhParams);
+        aKeyAgree.doPhase(bPair.getPublic(), true);
+        bKeyAgree.doPhase(aPair.getPublic(), true);
+
+        byte secretA[] = aKeyAgree.generateSecret();
+        byte secretB[] = bKeyAgree.generateSecret();
+        assertTrue(secretA.length > 0);
+        assertArrayEquals(secretA, secretB);
+
+        /* spec that conflicts with key params must be rejected */
+        try {
+            aKeyAgree.init(aPair.getPrivate(),
+                new DHParameterSpec(p, g.add(BigInteger.ONE)));
+            fail("init() should reject mismatched DHParameterSpec");
+        } catch (InvalidAlgorithmParameterException e) {
+            /* expected */
+        }
+    }
+
+    /* Minimal DHPublicKey holding a caller-chosen Y, for feeding malicious
+     * peer public key values into engineDoPhase() during testing. */
+    private static DHPublicKey makeDHPublicKey(final BigInteger y,
+        final DHParameterSpec params) {
+
+        return new DHPublicKey() {
+            public BigInteger getY() {
+                return y;
+            }
+            public DHParameterSpec getParams() {
+                return params;
+            }
+            public String getAlgorithm() {
+                return "DH";
+            }
+            public String getFormat() {
+                return "X.509";
+            }
+            public byte[] getEncoded() {
+                return null;
+            }
+        };
+    }
+
+    @Test
+    public void testDHKeyAgreementRejectsInvalidPublicKey()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               InvalidParameterSpecException, InvalidKeyException,
+               InvalidAlgorithmParameterException {
+
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
+
+        /* engineDoPhase() must reject small-subgroup and out-of-range peer
+         * DH public keys (SP 800-56A) before use. */
+
+        /* Use FFDHE-2048 parameters so the test is deterministic and does
+         * not depend on runtime DH parameter generation support. */
+        byte[][] pg = Dh.getNamedDhParams(Dh.WC_FFDHE_2048);
+        BigInteger p = new BigInteger(1, pg[0]);
+        BigInteger g = new BigInteger(1, pg[1]);
+        DHParameterSpec dhParams = new DHParameterSpec(p, g);
+
+        KeyPairGenerator keyGen = KeyPairGenerator.getInstance("DH", "wolfJCE");
+        keyGen.initialize(dhParams, secureRandom);
+        KeyPair aPair = keyGen.generateKeyPair();
+
+        /* Degenerate / small-order peer public keys that must be rejected */
+        BigInteger[] badY = new BigInteger[] {
+            BigInteger.ZERO,            /* 0 */
+            BigInteger.ONE,             /* 1, order 1 */
+            p.subtract(BigInteger.ONE), /* p-1, order 2 */
+            p                           /* p */
+        };
+
+        for (BigInteger y : badY) {
+            KeyAgreement ka = KeyAgreement.getInstance("DH", "wolfJCE");
+            ka.init(aPair.getPrivate());
+            try {
+                ka.doPhase(makeDHPublicKey(y, dhParams), true);
+                fail("doPhase should reject invalid DH public key Y=" + y);
+            } catch (InvalidKeyException e) {
+                /* expected */
+            }
+        }
+
+        /* Positive control: a valid peer public key still agrees */
+        KeyPair bPair = keyGen.generateKeyPair();
+        KeyAgreement ka = KeyAgreement.getInstance("DH", "wolfJCE");
+        ka.init(aPair.getPrivate());
+        ka.doPhase(bPair.getPublic(), true);
+        assertNotNull(ka.generateSecret());
     }
 
     @Test
@@ -524,6 +711,68 @@ public class WolfCryptKeyAgreementTest {
         assertArrayEquals(secretA2, secretC);
     }
 
+    /**
+     * Test that engineDoPhase() rejects ECC peer public keys that are not
+     * valid points on the curve.
+     */
+    @Test
+    public void testECDHKeyAgreementRejectsInvalidPublicKey()
+        throws Exception {
+
+
+        /* P-256 domain parameters */
+        BigInteger p = new BigInteger("FFFFFFFF00000001000000000000000000" +
+            "000000FFFFFFFFFFFFFFFFFFFFFFFF", 16);
+        BigInteger a = new BigInteger("FFFFFFFF00000001000000000000000000" +
+            "000000FFFFFFFFFFFFFFFFFFFFFFFC", 16);
+        BigInteger b = new BigInteger("5AC635D8AA3A93E7B3EBBD55769886BC65" +
+            "1D06B0CC53B0F63BCE3C3E27D2604B", 16);
+        BigInteger order = new BigInteger("FFFFFFFF00000000FFFFFFFFFFFFFFFF" +
+            "BCE6FAADA7179E84F3B9CAC2FC632551", 16);
+        BigInteger gx = new BigInteger("6B17D1F2E12C4247F8BCE6E563A440F277" +
+            "037D812DEB33A0F4A13945D898C296", 16);
+        BigInteger gy = new BigInteger("4FE342E2FE1A7F9B8EE7EB4A7C0F9E162B" +
+            "CE33576B315ECECBB6406837BF51F5", 16);
+
+        EllipticCurve curve = new EllipticCurve(new ECFieldFp(p), a, b);
+        ECParameterSpec spec =
+            new ECParameterSpec(curve, new ECPoint(gx, gy), order, 1);
+        KeyFactory kf = KeyFactory.getInstance("EC");
+
+        /* Off-curve point (gx, gy+1): does not satisfy the curve equation. */
+        ECPublicKey offCurve = null;
+        try {
+            offCurve = (ECPublicKey) kf.generatePublic(
+                new ECPublicKeySpec(
+                    new ECPoint(gx, gy.add(BigInteger.ONE)), spec));
+        } catch (Exception e) {
+            Assume.assumeNoException(
+                "Platform EC provider rejects off-curve point", e);
+        }
+
+        KeyPairGenerator keyGen =
+            KeyPairGenerator.getInstance("EC", "wolfJCE");
+        keyGen.initialize(new ECGenParameterSpec("secp256r1"));
+        KeyPair aPair = keyGen.generateKeyPair();
+
+        KeyAgreement ka = KeyAgreement.getInstance("ECDH", "wolfJCE");
+        ka.init(aPair.getPrivate());
+
+        try {
+            ka.doPhase(offCurve, true);
+            fail("doPhase should reject off-curve ECC public key");
+        } catch (InvalidKeyException e) {
+            /* expected */
+        }
+
+        /* Make sure valid peer public key still agrees */
+        KeyPair bPair = keyGen.generateKeyPair();
+        KeyAgreement ka2 = KeyAgreement.getInstance("ECDH", "wolfJCE");
+        ka2.init(aPair.getPrivate());
+        ka2.doPhase(bPair.getPublic(), true);
+        assertNotNull(ka2.generateSecret());
+    }
+
     @Test
     public void testECDHKeyAgreementWithUpdateArgument()
         throws NoSuchProviderException, NoSuchAlgorithmException,
@@ -571,6 +820,47 @@ public class WolfCryptKeyAgreementTest {
 
         assertEquals(secretA2Sz, secretCSz);
         assertArrayEquals(secretA2, secretC);
+    }
+
+    /**
+     * Test that generateSecret() rejects a negative output offset with
+     * ShortBufferException and stays usable afterwards.
+     */
+    @Test
+    public void testECDHGenerateSecretNegativeOffset()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               InvalidKeyException, InvalidAlgorithmParameterException,
+               ShortBufferException {
+
+        KeyPairGenerator keyGen =
+            KeyPairGenerator.getInstance("EC", "wolfJCE");
+        keyGen.initialize(new ECGenParameterSpec("secp256r1"));
+
+        KeyPair aPair = keyGen.generateKeyPair();
+        KeyPair bPair = keyGen.generateKeyPair();
+
+        KeyAgreement aKeyAgree = KeyAgreement.getInstance("ECDH", "wolfJCE");
+        KeyAgreement bKeyAgree = KeyAgreement.getInstance("ECDH", "wolfJCE");
+        aKeyAgree.init(aPair.getPrivate());
+        bKeyAgree.init(bPair.getPrivate());
+        aKeyAgree.doPhase(bPair.getPublic(), true);
+        bKeyAgree.doPhase(aPair.getPublic(), true);
+
+        byte secretA[] = new byte[256];
+        byte secretB[] = new byte[256];
+
+        try {
+            aKeyAgree.generateSecret(secretA, -1);
+            fail("Negative offset should throw ShortBufferException");
+        } catch (ShortBufferException e) {
+            /* expected */
+        }
+
+        /* object must remain usable after rejected offset */
+        int secretASz = aKeyAgree.generateSecret(secretA, 0);
+        int secretBSz = bKeyAgree.generateSecret(secretB, 0);
+        assertEquals(secretASz, secretBSz);
+        assertArrayEquals(secretA, secretB);
     }
 
     @Test
@@ -1106,6 +1396,12 @@ public class WolfCryptKeyAgreementTest {
      */
     @Test
     public void testDHKeySerialization() throws Exception {
+
+        /* skip test if DH is not compiled in native wolfSSL */
+        if (!FeatureDetect.DhEnabled()) {
+            return;
+        }
+
         /* Generate DH keypair */
         KeyPairGenerator kpg = KeyPairGenerator.getInstance("DH", "wolfJCE");
         kpg.initialize(2048);

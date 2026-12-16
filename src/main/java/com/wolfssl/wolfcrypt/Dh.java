@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -38,6 +38,13 @@ public class Dh extends NativeStruct {
     /** Lock around object state */
     protected final Object stateLock = new Object();
 
+    /**
+     * Minimum DH prime size in bits accepted by the native wolfSSL build.
+     * Tracks native DH_MIN_SIZE, which is build configurable through
+     * WOLFSSL_MIN_DHKEY_BITS.
+     */
+    public static final int DH_MIN_SIZE = Dh.dhMinSize();
+
     /* Named DH group constants (FFDHE from RFC 7919) */
     /** FFDHE 2048-bit group */
     public static final int WC_FFDHE_2048 = 256;
@@ -51,10 +58,48 @@ public class Dh extends NativeStruct {
     public static final int WC_FFDHE_8192 = 260;
 
     /**
+     * Enable DH at runtime in the native wolfCrypt library.
+     * <p>
+     * Some native wolfCrypt builds compile DH in but leave it disabled at
+     * runtime until the application enables it. This includes wolfCrypt
+     * FIPS v7 and later, where DH is outside the FIPS module boundary.
+     * While DH is disabled, {@link FeatureDetect#DhEnabled()} returns false,
+     * Dh objects can not be created, and the wolfJCE provider does not
+     * register DH services.
+     * <p>
+     * Native wolfCrypt does not synchronize this setting between threads.
+     * Call this during application initialization, before DH is used.
+     *
+     * @return 0 if DH is enabled on return, including when it was already
+     *         enabled, or WolfCryptError.NOT_COMPILED_IN if DH is not
+     *         compiled into native wolfCrypt.
+     */
+    public static int enable() {
+        return wc_dh_enable();
+    }
+
+    /**
+     * Disable DH at runtime in the native wolfCrypt library.
+     * <p>
+     * Only native wolfCrypt builds that support enabling DH at runtime can
+     * disable it again, see {@link #enable()}. Native wolfCrypt does not
+     * synchronize this setting between threads, so only call this when no
+     * other thread is using DH.
+     *
+     * @return 0 if DH is disabled on return, including when it was already
+     *         disabled or is not compiled in, or
+     *         WolfCryptError.NOT_COMPILED_IN if native wolfCrypt does not
+     *         support disabling DH at runtime.
+     */
+    public static int disable() {
+        return wc_dh_disable();
+    }
+
+    /**
      * Create new Dh object.
      *
      * @throws WolfCryptException if DH has not been compiled into native
-     *         wolfCrypt library.
+     *         wolfCrypt library or is disabled at runtime, see enable().
      */
     public Dh() {
         if (!FeatureDetect.DhEnabled()) {
@@ -71,7 +116,7 @@ public class Dh extends NativeStruct {
      * @param g DH g parameter
      *
      * @throws WolfCryptException if DH has not been compiled into native
-     *         wolfCrypt library.
+     *         wolfCrypt library or is disabled at runtime, see enable().
      */
     public Dh(byte[] p, byte[] g) {
         if (!FeatureDetect.DhEnabled()) {
@@ -93,16 +138,19 @@ public class Dh extends NativeStruct {
 
                 synchronized (pointerLock) {
                     wc_FreeDhKey();
+                    super.releaseNativeStruct();
                 }
                 setPrivateKey(new byte[0]);
                 setPublicKey(new byte[0]);
 
-                super.releaseNativeStruct();
                 state = WolfCryptState.RELEASED;
             }
         }
     }
 
+    private static native int dhMinSize();
+    private static native int wc_dh_enable();
+    private static native int wc_dh_disable();
     private native long mallocNativeStruct_internal() throws OutOfMemoryError;
     private native void wc_InitDhKey();
     private native void wc_FreeDhKey();
@@ -378,6 +426,28 @@ public class Dh extends NativeStruct {
     }
 
     /**
+     * Validate a DH public key against the parameters stored in this
+     * object, using native wc_DhCheckPubKey().
+     *
+     * @param pub public key value to validate, as byte array
+     *
+     * @throws WolfCryptException if the public key is invalid or the native
+     *         operation fails
+     * @throws IllegalStateException if object fails to initialize, or if
+     *         releaseNativeStruct() has been called and object has been
+     *         released.
+     */
+    public synchronized void checkPublicKey(byte[] pub)
+        throws WolfCryptException, IllegalStateException {
+
+        checkStateAndInitialize();
+
+        synchronized (pointerLock) {
+            wc_DhCheckPubKey(pub);
+        }
+    }
+
+    /**
      * Get named DH parameters (FFDHE groups from RFC 7919).
      *
      * Returns an array containing [p, g] parameters for the named group.
@@ -412,13 +482,21 @@ public class Dh extends NativeStruct {
      * 6144, 8192), consider using getNamedDhParams() which uses
      * pre-computed FFDHE parameters from RFC 7919.
      *
+     * Supported modulus sizes depend on the native wolfSSL build. Native
+     * wc_DhGenerateParams() supports the FIPS 186-4 sizes (1024, 2048,
+     * 3072 bits), plus other sizes if built with WOLFSSL_NO_DH186. In FIPS
+     * mode, only the FIPS 186-4 sizes are passed through to native code,
+     * since wc_DhGenerateParams() has edge case issues with other sizes
+     * in some FIPS bundles.
+     *
      * @param rng Initialized Rng object to use for parameter generation
-     * @param modSz Modulus size in bits (e.g., 512, 1024, 2048)
+     * @param modSz Modulus size in bits. In FIPS mode, must be 1024,
+     *        2048, or 3072
      *
      * @return byte array containing [p, g] parameters, or null on error
      *
-     * @throws WolfCryptException if native operation fails or if
-     *         parameter generation is not supported
+     * @throws WolfCryptException if native operation fails, if modSz is
+     *         not supported, or if parameter generation is not supported
      */
     public static byte[][] generateDhParams(Rng rng, int modSz)
         throws WolfCryptException {
@@ -434,6 +512,13 @@ public class Dh extends NativeStruct {
 
         if (modSz <= 0) {
             throw new WolfCryptException("Invalid modulus size: " + modSz);
+        }
+
+        if (Fips.enabled &&
+            modSz != 1024 && modSz != 2048 && modSz != 3072) {
+            throw new WolfCryptException(
+                "Unsupported DH modulus size in FIPS mode: " + modSz +
+                " bits, allowed sizes are 1024, 2048, or 3072 bits");
         }
 
         return wc_DhGenerateParams(rng, modSz);

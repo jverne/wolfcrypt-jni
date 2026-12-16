@@ -1,4 +1,4 @@
-
+#!/bin/bash
 # Example KeyStore Update Script
 #
 # This script is Used to update all example JKS and WKS stores, using example
@@ -44,11 +44,20 @@ if [ -z "$1" ]; then
     printf "\tExample use ./update-jks-wks.sh ~/wolfssl/certs\n"
     exit 1;
 fi
-CERT_LOCATION=$1
+# Resolve the cert directory before moving to the script directory, so the
+# keystores, helpers and provider jar come from the repository
+CERT_LOCATION=$(CDPATH= cd -- "$1" && pwd) || exit 1
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 1
+LIB_DIR="$SCRIPT_DIR/../../lib"
+JAR="$LIB_DIR/wolfcrypt-jni.jar"
+cd "$SCRIPT_DIR" || exit 1
 
 # Export library paths for Linux and Mac to find shared JNI library
-export LD_LIBRARY_PATH=../../lib:$LD_LIBRARY_PATH
-export DYLD_LIBRARY_PATH=../../lib:$DYLD_LIBRARY_PATH
+export LD_LIBRARY_PATH="$LIB_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export DYLD_LIBRARY_PATH="$LIB_DIR${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
+
+# wolfJCE JAR used by the ML-DSA and EdDSA keystore helpers below
+JAR=../../lib/wolfcrypt-jni.jar
 
 # ARGS: <keystore-name> <keystore-type> <cert file> <alias> <password>
 add_cert() {
@@ -72,7 +81,7 @@ add_cert_key() {
 
 # ARGS: <keystore-name> <password>
 jks_to_wks() {
-    keytool -importkeystore -srckeystore ${1}.jks -destkeystore ${1}.wks -srcstoretype JKS -deststoretype WKS -srcstorepass "$2" -deststorepass "$2" -provider com.wolfssl.provider.jce.WolfCryptProvider --providerpath ../../lib/wolfcrypt-jni.jar &> /dev/null
+    keytool -importkeystore -srckeystore "${1}.jks" -destkeystore "${1}.wks" -srcstoretype JKS -deststoretype WKS -srcstorepass "$2" -deststorepass "$2" -provider com.wolfssl.provider.jce.WolfCryptProvider --providerpath "$JAR" &> /dev/null
     if [ $? -ne 0 ]; then
         printf "fail"
         exit 1
@@ -254,3 +263,80 @@ rm ca-server-ecc-256.wks &> /dev/null
 jks_to_wks "ca-server-ecc-256" "wolfsslpassword"
 printf "done\n"
 
+
+#################### ML-DSA WKS KEYSTORES ####################
+# ML-DSA WKS keystores are built directly via a wolfJCE Java helper
+# rather than keytool, because keytool ML-DSA support requires JDK 24+
+# whereas this approach works on any JDK 8+ with wolfJCE installed.
+
+printf "\nBuilding ML-DSA WKS keystores via wolfJCE helper ...\n"
+
+if [ ! -f "$JAR" ]; then
+    printf "\tSkipping: wolfcrypt-jni.jar not found at %s\n" "$JAR"
+    printf "\t(Run 'ant build-jce-debug' first.)\n"
+else
+    rm -f BuildMlDsaKeystores.class
+    javac -cp "$JAR" BuildMlDsaKeystores.java
+    if [ $? -ne 0 ]; then
+        printf "\tFailed to compile BuildMlDsaKeystores.java\n"
+        exit 1
+    fi
+    # Probe for wolfJCE ML-DSA support before deleting the prebuilt
+    # keystores, native wolfSSL may not be compiled with ML-DSA
+    java -cp "$JAR:." \
+        -Djava.library.path="$LIB_DIR" BuildMlDsaKeystores --check
+    if [ $? -ne 0 ]; then
+        printf "\tSkipping: native wolfSSL lacks ML-DSA support,\n"
+        printf "\tleaving prebuilt ML-DSA keystores in place\n"
+    else
+        rm -f server-mldsa44.wks server-mldsa65.wks server-mldsa87.wks
+        rm -f client-mldsa44.wks client-mldsa65.wks client-mldsa87.wks
+        rm -f ca-mldsa44.wks     ca-mldsa65.wks     ca-mldsa87.wks
+        java -cp "$JAR:." \
+            -Djava.library.path="$LIB_DIR" BuildMlDsaKeystores
+        if [ $? -ne 0 ]; then
+            printf "\tBuildMlDsaKeystores failed\n"
+            exit 1
+        fi
+    fi
+    rm -f BuildMlDsaKeystores.class
+fi
+
+#################### EdDSA WKS KEYSTORES ####################
+# Build EdDSA (Ed25519 / Ed448) WKS keystores from ed25519/ and ed448/
+# cert/key files. Uses wolfJCE directly, so does not need keytool EdDSA support
+# (JDK 15+) or openssl. Ed448 keystores are only rebuilt when native wolfSSL
+# has Ed448 compiled in.
+printf "\nBuilding EdDSA WKS keystores via wolfJCE helper ...\n"
+if [ ! -f "$JAR" ]; then
+    printf "\tSkipping: %s not found\n" "$JAR"
+    printf "\t(Run 'ant build-jce-debug' first.)\n"
+else
+    rm -f BuildEdDSAKeystores.class
+    javac -cp "$JAR" BuildEdDSAKeystores.java
+    if [ $? -ne 0 ]; then
+        printf "\tFailed to compile BuildEdDSAKeystores.java\n"
+        exit 1
+    fi
+    # Probe for wolfJCE EdDSA support before regenerating. Unlike ML-DSA
+    # the existing .wks files are not removed first, so a build with one
+    # curve leaves the other curve's prebuilt keystores intact
+    java -cp "$JAR:." \
+        -Djava.library.path=../../lib BuildEdDSAKeystores --check
+    rc=$?
+    if [ $rc -eq 2 ]; then
+        printf "\tSkipping: native wolfSSL lacks EdDSA support,\n"
+        printf "\tleaving prebuilt EdDSA keystores in place\n"
+    elif [ $rc -ne 0 ]; then
+        printf "\tBuildEdDSAKeystores --check failed\n"
+        exit 1
+    else
+        java -cp "$JAR:." \
+            -Djava.library.path=../../lib BuildEdDSAKeystores
+        if [ $? -ne 0 ]; then
+            printf "\tBuildEdDSAKeystores failed\n"
+            exit 1
+        fi
+    fi
+    rm -f BuildEdDSAKeystores.class
+fi

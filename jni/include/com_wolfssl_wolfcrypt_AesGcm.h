@@ -9,6 +9,8 @@ extern "C" {
 #endif
 #undef com_wolfssl_wolfcrypt_AesGcm_NULL
 #define com_wolfssl_wolfcrypt_AesGcm_NULL 0LL
+#undef com_wolfssl_wolfcrypt_AesGcm_GCM_NONCE_MID_SZ
+#define com_wolfssl_wolfcrypt_AesGcm_GCM_NONCE_MID_SZ 12L
 /*
  * Class:     com_wolfssl_wolfcrypt_AesGcm
  * Method:    mallocNativeStruct_internal
@@ -56,6 +58,30 @@ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_wolfcrypt_AesGcm_wc_1AesGcmEncrypt
  */
 JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_wolfcrypt_AesGcm_wc_1AesGcmDecrypt
   (JNIEnv *, jobject, jbyteArray, jbyteArray, jbyteArray, jbyteArray);
+
+/*
+ * Class:     com_wolfssl_wolfcrypt_AesGcm
+ * Method:    wc_AesGcmSetIV
+ * Signature: (I[BLcom/wolfssl/wolfcrypt/Rng;)[B
+ */
+JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_wolfcrypt_AesGcm_wc_1AesGcmSetIV
+  (JNIEnv *, jobject, jint, jbyteArray, jobject);
+
+/*
+ * Class:     com_wolfssl_wolfcrypt_AesGcm
+ * Method:    wc_AesGcmEncrypt_ex
+ * Signature: ([B[B[B[B)[B
+ */
+JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_wolfcrypt_AesGcm_wc_1AesGcmEncrypt_1ex
+  (JNIEnv *, jobject, jbyteArray, jbyteArray, jbyteArray, jbyteArray);
+
+/*
+ * Class:     com_wolfssl_wolfcrypt_AesGcm
+ * Method:    wc_AesGcmShortIvAllowed
+ * Signature: ()Z
+ */
+JNIEXPORT jboolean JNICALL Java_com_wolfssl_wolfcrypt_AesGcm_wc_1AesGcmShortIvAllowed
+  (JNIEnv *, jclass);
 
 #ifdef __cplusplus
 }

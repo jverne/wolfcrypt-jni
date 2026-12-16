@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -295,6 +295,9 @@ public class WolfCryptDHKeyFactory extends KeyFactorySpi {
                 "Private key value must be positive");
         }
 
+        /* Reject a prime below the minimum wolfCrypt will generate */
+        checkDhPrimeSize(keySpec.getP());
+
         try {
             /* Create DHParameterSpec from p and g */
             DHParameterSpec paramSpec = new DHParameterSpec(
@@ -308,6 +311,26 @@ public class WolfCryptDHKeyFactory extends KeyFactorySpi {
             throw new InvalidKeySpecException(
                 "Failed to create DHPrivateKey from spec: " +
                 e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Enforce a minimum DH prime size on imported keys.
+     *
+     * wolfCrypt does not generate DH keys below DH_MIN_SIZE, so accepting a
+     * smaller prime on import would allow a group weaker than any wolfJCE
+     * produces. Reject those at the KeyFactory boundary.
+     *
+     * @param p DH prime modulus to check
+     *
+     * @throws InvalidKeySpecException if p has fewer than DH_MIN_SIZE bits
+     */
+    private static void checkDhPrimeSize(BigInteger p)
+        throws InvalidKeySpecException {
+
+        if (p.bitLength() < Dh.DH_MIN_SIZE) {
+            throw new InvalidKeySpecException(
+                "DH prime must be at least " + Dh.DH_MIN_SIZE + " bits");
         }
     }
 
@@ -393,6 +416,19 @@ public class WolfCryptDHKeyFactory extends KeyFactorySpi {
                 "Public key value must be positive");
         }
 
+        /* Validate public key is in range 1 < Y < p-1. Values of 1 or
+         * p-1 are degenerate and yield a weak shared secret. Mirrors native
+         * wc_DhCheckPubKey range check. */
+        if (keySpec.getY().compareTo(BigInteger.ONE) <= 0 ||
+            keySpec.getY().compareTo(
+                keySpec.getP().subtract(BigInteger.ONE)) >= 0) {
+            throw new InvalidKeySpecException(
+                "Public key out of valid range: must satisfy 1 < Y < p-1");
+        }
+
+        /* Reject a prime below the minimum wolfCrypt will generate */
+        checkDhPrimeSize(keySpec.getP());
+
         try {
             /* Create DHParameterSpec from p and g */
             DHParameterSpec paramSpec = new DHParameterSpec(
@@ -440,7 +476,9 @@ public class WolfCryptDHKeyFactory extends KeyFactorySpi {
                     throw new InvalidKeySpecException(
                         "DHPrivateKey.getEncoded() returned null");
                 }
-                return (T) new PKCS8EncodedKeySpec(encoded);
+                T pkcs8EncKS = (T) new PKCS8EncodedKeySpec(encoded);
+                Arrays.fill(encoded, (byte)0);
+                return pkcs8EncKS;
             }
             else if (keySpec.isAssignableFrom(DHPrivateKeySpec.class)) {
                 /* Extract private value and params directly from key */
@@ -542,6 +580,8 @@ public class WolfCryptDHKeyFactory extends KeyFactorySpi {
             }
 
             keySpec = new PKCS8EncodedKeySpec(encoded);
+            Arrays.fill(encoded, (byte)0);
+
             return engineGeneratePrivate(keySpec);
 
         } catch (InvalidKeySpecException e) {

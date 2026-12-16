@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -32,6 +32,7 @@ import org.junit.Rule;
 import org.junit.rules.TestRule;
 import org.junit.rules.TestWatcher;
 import org.junit.runner.Description;
+import org.junit.runners.model.Statement;
 
 import com.wolfssl.wolfcrypt.Chacha;
 import com.wolfssl.wolfcrypt.NativeStruct;
@@ -73,16 +74,31 @@ public class ChachaTest {
     @Rule(order = Integer.MIN_VALUE)
     public TestRule testWatcher = TimedTestWatcher.create();
 
-    @BeforeClass
-    public static void checkAvailability() {
-        try {
-            new Chacha();
-            System.out.println("JNI Chacha Class");
-        } catch (WolfCryptException e) {
-            if (e.getError() == WolfCryptError.NOT_COMPILED_IN)
-                System.out.println("Chacha test skipped: " + e.getError());
-            Assume.assumeNoException(e);
+    /* Rule to check if ChaCha is available, skips tests if not.
+     * Chacha() constructor does not allocate native memory, so no
+     * need to release if it throws. */
+    @Rule(order = Integer.MIN_VALUE + 1)
+    public TestRule chachaAvailable = new TestRule() {
+        @Override
+        public Statement apply(final Statement base, Description description) {
+            return new Statement() {
+                @Override
+                public void evaluate() throws Throwable {
+                    try {
+                        new Chacha();
+                    } catch (WolfCryptException e) {
+                        Assume.assumeTrue("ChaCha not compiled in: " +
+                            e.getError(), false);
+                    }
+                    base.evaluate();
+                }
+            };
         }
+    };
+
+    @BeforeClass
+    public static void testPrintClassName() {
+        System.out.println("JNI Chacha Class");
     }
 
     @Test
@@ -116,6 +132,22 @@ public class ChachaTest {
             /* test must throw */
         }
 
+        /* IV shorter than 12 bytes should be rejected */
+        try {
+            chacha.setIV(new byte[4]);
+            fail("IV shorter than 12 bytes should be rejected.");
+        } catch (WolfCryptException e) {
+            /* test must throw */
+        }
+
+        /* An IV longer than 12 bytes is not a valid ChaCha nonce */
+        try {
+            chacha.setIV(new byte[16]);
+            fail("IV longer than 12 bytes should be rejected.");
+        } catch (WolfCryptException e) {
+            /* test must throw */
+        }
+
         chacha.setIV(IV);
         chacha.releaseNativeStruct();
     }
@@ -131,6 +163,28 @@ public class ChachaTest {
             fail("Chacha.process() shouldn't accept null byte array");
         } catch (WolfCryptException e) {
             /* test must throw */
+        }
+    }
+
+    @Test
+    public void processWithEmptyInputShouldReturnEmptyArray() {
+        Chacha chacha = new Chacha();
+
+        try {
+            chacha.setKey(KEY);
+            chacha.setIV(IV);
+
+            /* Empty input is a no-op that must return an empty array,
+             * not throw */
+            byte[] empty = chacha.process(new byte[0]);
+            assertNotNull(empty);
+            assertEquals(0, empty.length);
+
+            /* Keystream position must be unchanged by the empty call */
+            byte[] cipher = chacha.process(INPUT);
+            assertArrayEquals(EXPECTED, cipher);
+        } finally {
+            chacha.releaseNativeStruct();
         }
     }
 

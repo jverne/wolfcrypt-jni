@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -30,7 +30,9 @@ import org.junit.Rule;
 import org.junit.rules.TestRule;
 import org.junit.rules.TestWatcher;
 import org.junit.runner.Description;
+import org.junit.runners.model.Statement;
 
+import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.Executors;
@@ -40,6 +42,7 @@ import java.util.concurrent.atomic.AtomicIntegerArray;
 
 import com.wolfssl.wolfcrypt.Dh;
 import com.wolfssl.wolfcrypt.Rng;
+import com.wolfssl.wolfcrypt.FeatureDetect;
 import com.wolfssl.wolfcrypt.WolfCryptError;
 import com.wolfssl.wolfcrypt.WolfCryptException;
 import com.wolfssl.wolfcrypt.Fips;
@@ -49,11 +52,73 @@ public class DhTest {
     private static Rng rng = new Rng();
     private final Object rngLock = new Rng();
 
+    /* 2048-bit DH prime p, generator g is 2. */
+    private static final String DH_P_2048_HEX =
+        "8E7EC04F98E157D62585624B5283FFD8D33B5EC35F0812FE79227319974A3517" +
+        "6F858116030A97494618413BB82E87BBCFF26A24DF32CAEEF40BE3FBBC18C709" +
+        "A167423BEE8C84539B0FADEBD305039AA800C3AA4A4E3C6B775FAD8E11E30FF9" +
+        "B1E1CA138C9DC9947751A5EE935AC54BB4B045D0CE6BA1AB4D40701D62F4990E" +
+        "A1CB9783CC3769171C8FFDC1AE7A10EC1C82AF9240B67CC667A00F70F2FE9B3B" +
+        "4BDABE25EB42FBEC5533E53A4BA5B60B32B7CBF326D42F620757A11C554B91DF" +
+        "C67B54403807E1A228B858B8D2614BF9D0E08B840F5CA95BA0ADDD641F2481B9" +
+        "0A7C47583D2F14E9C3A5C80440E74B7AA41BBD71025B9F754F424BF382BB5817";
+
+    /* X.509 SubjectPublicKeyInfo for the group above with public value
+     * Y = g = 2, a valid in range public key. */
+    private static final String DH_PUB_X509_VALID_HEX =
+        "308201213082011706092A864886F70D0103013082010802820101008E7EC04F" +
+        "98E157D62585624B5283FFD8D33B5EC35F0812FE79227319974A35176F858116" +
+        "030A97494618413BB82E87BBCFF26A24DF32CAEEF40BE3FBBC18C709A167423B" +
+        "EE8C84539B0FADEBD305039AA800C3AA4A4E3C6B775FAD8E11E30FF9B1E1CA13" +
+        "8C9DC9947751A5EE935AC54BB4B045D0CE6BA1AB4D40701D62F4990EA1CB9783" +
+        "CC3769171C8FFDC1AE7A10EC1C82AF9240B67CC667A00F70F2FE9B3B4BDABE25" +
+        "EB42FBEC5533E53A4BA5B60B32B7CBF326D42F620757A11C554B91DFC67B5440" +
+        "3807E1A228B858B8D2614BF9D0E08B840F5CA95BA0ADDD641F2481B90A7C4758" +
+        "3D2F14E9C3A5C80440E74B7AA41BBD71025B9F754F424BF382BB581702010203" +
+        "0400020102";
+
+    /* Same as above but with public value Y = 1, an out of range small
+     * subgroup value that must be rejected. */
+    private static final String DH_PUB_X509_SMALLSUBGROUP_HEX =
+        "308201213082011706092A864886F70D0103013082010802820101008E7EC04F" +
+        "98E157D62585624B5283FFD8D33B5EC35F0812FE79227319974A35176F858116" +
+        "030A97494618413BB82E87BBCFF26A24DF32CAEEF40BE3FBBC18C709A167423B" +
+        "EE8C84539B0FADEBD305039AA800C3AA4A4E3C6B775FAD8E11E30FF9B1E1CA13" +
+        "8C9DC9947751A5EE935AC54BB4B045D0CE6BA1AB4D40701D62F4990EA1CB9783" +
+        "CC3769171C8FFDC1AE7A10EC1C82AF9240B67CC667A00F70F2FE9B3B4BDABE25" +
+        "EB42FBEC5533E53A4BA5B60B32B7CBF326D42F620757A11C554B91DFC67B5440" +
+        "3807E1A228B858B8D2614BF9D0E08B840F5CA95BA0ADDD641F2481B90A7C4758" +
+        "3D2F14E9C3A5C80440E74B7AA41BBD71025B9F754F424BF382BB581702010203" +
+        "0400020101";
+
     @Rule(order = Integer.MIN_VALUE)
     public TestRule testWatcher = TimedTestWatcher.create();
 
+    /* Skip tests when DH is not compiled in or is disabled at runtime. */
+    @Rule(order = Integer.MIN_VALUE + 1)
+    public TestRule dhAvailable = new TestRule() {
+        @Override
+        public Statement apply(final Statement base,
+            final Description description) {
+            return new Statement() {
+                @Override
+                public void evaluate() throws Throwable {
+                    if (!"runtimeEnableDisable".equals(
+                            description.getMethodName())) {
+                        Assume.assumeTrue(
+                            "DH not compiled in or disabled at runtime",
+                            FeatureDetect.DhEnabled());
+                    }
+                    base.evaluate();
+                }
+            };
+        }
+    };
+
     @BeforeClass
     public static void setUpRng() {
+        System.out.println("JNI Dh Class");
+
         rng.init();
 
         if (Fips.enabled) {
@@ -61,16 +126,67 @@ public class DhTest {
         }
     }
 
-    @BeforeClass
-    public static void checkAvailability() {
+    @Test
+    public void runtimeEnableDisable() {
+        boolean wasEnabled = FeatureDetect.DhEnabled();
+        int ret = Dh.enable();
+
+        Assume.assumeTrue("DH not compiled in native wolfSSL",
+            ret != WolfCryptError.NOT_COMPILED_IN.getCode());
+
         try {
-            new Dh();
-            System.out.println("JNI Dh Class");
-        } catch (WolfCryptException e) {
-            if (e.getError() == WolfCryptError.NOT_COMPILED_IN)
-                System.out.println("Dh test skipped: " + e.getError());
-            Assume.assumeNoException(e);
+            assertEquals(0, ret);
+            assertTrue(FeatureDetect.DhEnabled());
+
+            /* Enabling again is not an error */
+            assertEquals(0, Dh.enable());
+
+            /* DH operations work while enabled */
+            Dh alice = new Dh();
+            Dh bob = new Dh();
+            try {
+                alice.setParams(Util.h2b(DH_P_2048_HEX), Util.h2b("02"));
+                bob.setParams(Util.h2b(DH_P_2048_HEX), Util.h2b("02"));
+                synchronized (rngLock) {
+                    alice.makeKey(rng);
+                    bob.makeKey(rng);
+                }
+                assertArrayEquals(alice.makeSharedSecret(bob),
+                    bob.makeSharedSecret(alice));
+            } finally {
+                alice.releaseNativeStruct();
+                bob.releaseNativeStruct();
+            }
+
+            ret = Dh.disable();
+            if (ret == WolfCryptError.NOT_COMPILED_IN.getCode()) {
+                /* Native wolfCrypt can not switch DH off at runtime */
+                assertTrue(FeatureDetect.DhEnabled());
+                return;
+            }
+            assertEquals(0, ret);
+            assertFalse(FeatureDetect.DhEnabled());
+            assertFalse(FeatureDetect.DhExtraEnabled());
+
+            /* Disabling again is not an error */
+            assertEquals(0, Dh.disable());
+
+            try {
+                new Dh();
+                fail("Dh() should fail while DH is disabled at runtime");
+            } catch (WolfCryptException e) {
+                assertEquals(WolfCryptError.NOT_COMPILED_IN, e.getError());
+            }
+
+        } finally {
+            if (wasEnabled) {
+                Dh.enable();
+            }
+            else {
+                Dh.disable();
+            }
         }
+        assertEquals(wasEnabled, FeatureDetect.DhEnabled());
     }
 
     @Test
@@ -117,6 +233,173 @@ public class DhTest {
         assertNotNull(sharedSecretA);
         assertNotNull(sharedSecretB);
         assertArrayEquals(sharedSecretA, sharedSecretB);
+    }
+
+    @Test
+    public void generateDhParamsShouldReturnUsableParams() {
+        byte[][] params = null;
+
+        try {
+            synchronized (rngLock) {
+                params = Dh.generateDhParams(rng, 2048);
+            }
+        } catch (WolfCryptException e) {
+            if (e.getError() == WolfCryptError.NOT_COMPILED_IN) {
+                Assume.assumeTrue("WOLFSSL_KEY_GEN not compiled in", false);
+            }
+            throw e;
+        }
+
+        assertNotNull(params);
+        assertEquals(2, params.length);
+        assertEquals(2048, new BigInteger(1, params[0]).bitLength());
+
+        Dh alice = new Dh(params[0], params[1]);
+        Dh bob = new Dh(params[0], params[1]);
+        try {
+            synchronized (rngLock) {
+                alice.makeKey(rng);
+                bob.makeKey(rng);
+            }
+            assertArrayEquals(alice.makeSharedSecret(bob),
+                bob.makeSharedSecret(alice));
+        } finally {
+            alice.releaseNativeStruct();
+            bob.releaseNativeStruct();
+        }
+    }
+
+    /** ffdhe8192 exceeds the 4096-bit DH_MAX_SIZE of heap math builds */
+    @Test
+    public void sharedSecretShouldMatchFfdhe8192() {
+        Dh alice = new Dh();
+        Dh bob = new Dh();
+
+        try {
+            try {
+                byte[][] params = Dh.getNamedDhParams(Dh.WC_FFDHE_8192);
+                alice.setParams(params[0], params[1]);
+                bob.setParams(params[0], params[1]);
+                synchronized (rngLock) {
+                    alice.makeKey(rng);
+                    bob.makeKey(rng);
+                }
+            } catch (WolfCryptException e) {
+                Assume.assumeTrue("8192-bit DH not supported: " +
+                    e.getMessage(), false);
+            }
+
+            byte[] sharedSecretA = alice.makeSharedSecret(bob);
+            byte[] sharedSecretB = bob.makeSharedSecret(alice);
+
+            assertNotNull(sharedSecretA);
+            assertArrayEquals(sharedSecretA, sharedSecretB);
+        } finally {
+            alice.releaseNativeStruct();
+            bob.releaseNativeStruct();
+        }
+    }
+
+    @Test
+    public void exportParamsShouldReturnPAndGWhenKeyHasNoQ() {
+        byte[] p = Util.h2b(DH_P_2048_HEX);
+        byte[] g = Util.h2b("02");
+
+        Dh dh = new Dh(p, g);
+        try {
+            byte[][] params = dh.exportParams();
+            assertEquals(2, params.length);
+            assertArrayEquals(p, params[0]);
+            assertArrayEquals(g, params[1]);
+        } finally {
+            dh.releaseNativeStruct();
+        }
+    }
+
+    @Test
+    public void exportKeyPairShouldReturnImportedKeyPair() {
+        Assume.assumeTrue("WOLFSSL_DH_EXTRA required",
+            FeatureDetect.DhExtraEnabled());
+
+        BigInteger p = new BigInteger(DH_P_2048_HEX, 16);
+        BigInteger priv = new BigInteger(
+            "5A1C3E7F92B4D6A80C2E4F6183A5C7E91B3D5F7092B4D6F8193B5D7F91A3C5E7",
+            16);
+        BigInteger pub = BigInteger.valueOf(2).modPow(priv, p);
+
+        Dh dh = new Dh();
+        try {
+            dh.importKeyPair(priv.toByteArray(), pub.toByteArray(),
+                Util.h2b(DH_P_2048_HEX), Util.h2b("02"));
+
+            byte[][] keyPair = dh.exportKeyPair();
+            assertEquals(2, keyPair.length);
+            assertEquals(priv, new BigInteger(1, keyPair[0]));
+            assertEquals(pub, new BigInteger(1, keyPair[1]));
+        } finally {
+            dh.releaseNativeStruct();
+        }
+    }
+
+    /**
+     * checkPublicKey() must reject an out of range public key value. This
+     * is the same validation wc_DhAgree applies to a peer public key, so a
+     * small subgroup value cannot reach the shared secret computation.
+     */
+    @Test
+    public void checkPublicKeyRejectsOutOfRangeValue() {
+        Dh dh = new Dh();
+        dh.setParams(Util.h2b(DH_P_2048_HEX), Util.h2b("02"));
+
+        try {
+            /* Y = 1 is below the valid range 2 <= Y <= p-2 */
+            dh.checkPublicKey(new byte[] { 0x01 });
+            fail("checkPublicKey should reject Y = 1");
+        } catch (WolfCryptException e) {
+            /* expected */
+        } finally {
+            dh.releaseNativeStruct();
+        }
+    }
+
+    /**
+     * publicKeyDecodeX509() must accept a valid in range public key.
+     */
+    @Test
+    public void publicKeyDecodeX509AcceptsValidKey() {
+        Assume.assumeTrue("WOLFSSL_DH_EXTRA required",
+            FeatureDetect.DhExtraEnabled());
+
+        Dh dh = new Dh();
+        try {
+            byte[] der = dh.publicKeyDecodeX509(
+                Util.h2b(DH_PUB_X509_VALID_HEX));
+            assertNotNull(der);
+        } finally {
+            dh.releaseNativeStruct();
+        }
+    }
+
+    /**
+     * publicKeyDecodeX509() must reject a public key whose value is an out
+     * of range small subgroup element, failing fast at import instead of
+     * deferring to the shared secret computation.
+     */
+    @Test
+    public void publicKeyDecodeX509RejectsSmallSubgroupValue() {
+        Assume.assumeTrue("WOLFSSL_DH_EXTRA required",
+            FeatureDetect.DhExtraEnabled());
+
+        Dh dh = new Dh();
+        try {
+            dh.publicKeyDecodeX509(
+                Util.h2b(DH_PUB_X509_SMALLSUBGROUP_HEX));
+            fail("publicKeyDecodeX509 should reject Y = 1");
+        } catch (WolfCryptException e) {
+            /* expected */
+        } finally {
+            dh.releaseNativeStruct();
+        }
     }
 
     @Test

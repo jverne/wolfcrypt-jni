@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -26,8 +26,10 @@
 #elif !defined(__ANDROID__)
     #include <wolfssl/options.h>
 #endif
+#include <wolfssl/version.h>
 #include <wolfssl/wolfcrypt/dh.h>
 #include <wolfssl/wolfcrypt/asn_public.h>
+#include <wolfssl/wolfcrypt/memory.h>
 
 #include <com_wolfssl_wolfcrypt_Dh.h>
 #include <wolfcrypt_jni_NativeStruct.h>
@@ -38,6 +40,18 @@
 
 #if !defined(WC_NO_RNG) && defined(NO_OLD_RNGNAME)
     #define RNG WC_RNG
+#endif
+
+/* Some FIPS versions don't have DH_MIN_SIZE defined. Values match those
+ * used by wolfSSL settings.h. */
+#ifndef DH_MIN_SIZE
+    #ifdef HAVE_FIPS
+        #define DH_MIN_SIZE 2048
+    #elif defined(WOLFSSL_MIN_DHKEY_BITS)
+        #define DH_MIN_SIZE WOLFSSL_MIN_DHKEY_BITS
+    #else
+        #define DH_MIN_SIZE 1024
+    #endif
 #endif
 
 /* Some FIPS versions don't have DH_MAX_SIZE defined */
@@ -58,6 +72,66 @@
         #endif
     #endif
 #endif
+
+JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Dh_dhMinSize
+  (JNIEnv* env, jclass jcl)
+{
+    (void)env;
+    (void)jcl;
+
+#if !defined(NO_DH)
+    return (jint)DH_MIN_SIZE;
+#else
+    return 0;
+#endif
+}
+
+JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Dh_wc_1dh_1enable
+  (JNIEnv* env, jclass jcl)
+{
+    int ret;
+    (void)env;
+    (void)jcl;
+
+#if !defined(NO_DH) && defined(WC_DH_HAVE_RUNTIME_ENABLEMENT)
+    ret = wc_dh_enable();
+    if (ret == ALREADY_E) {
+        /* DH already enabled */
+        ret = 0;
+    }
+#elif !defined(NO_DH)
+    /* DH is always enabled when runtime enablement is not compiled in */
+    ret = 0;
+#else
+    ret = NOT_COMPILED_IN;
+#endif
+
+    return (jint)ret;
+}
+
+JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Dh_wc_1dh_1disable
+  (JNIEnv* env, jclass jcl)
+{
+    int ret;
+    (void)env;
+    (void)jcl;
+
+#if !defined(NO_DH) && defined(WC_DH_HAVE_RUNTIME_ENABLEMENT)
+    ret = wc_dh_disable();
+    if (ret == ALREADY_E) {
+        /* DH already disabled */
+        ret = 0;
+    }
+#elif !defined(NO_DH)
+    /* DH can not be disabled when runtime enablement is not compiled in */
+    ret = NOT_COMPILED_IN;
+#else
+    /* DH is not compiled in, so it is already disabled */
+    ret = 0;
+#endif
+
+    return (jint)ret;
+}
 
 JNIEXPORT jlong JNICALL Java_com_wolfssl_wolfcrypt_Dh_mallocNativeStruct_1internal(
     JNIEnv* env, jobject this)
@@ -190,7 +264,6 @@ Java_com_wolfssl_wolfcrypt_Dh_wc_1DhGenerateKeyPair(
     word32 pubSz  = size;
     int lBitPriv = 0, lBitPub  = 0;
     byte lBit[1] = { 0x00 };
-    int exceptionThrown = 0;
 
     key = (DhKey*) getNativeStruct(env, this);
     if ((*env)->ExceptionOccurred(env)) {
@@ -245,44 +318,47 @@ Java_com_wolfssl_wolfcrypt_Dh_wc_1DhGenerateKeyPair(
         }
 
         jbyteArray privateKey = (*env)->NewByteArray(env, lBitPriv + privSz);
-        jbyteArray publicKey  = (*env)->NewByteArray(env, lBitPub + pubSz);
-
-        if (privateKey) {
-            if (lBitPriv) {
-                (*env)->SetByteArrayRegion(env, privateKey, 0, 1,
-                                                            (const jbyte*)lBit);
-                (*env)->SetByteArrayRegion(env, privateKey, 1, privSz,
-                                                            (const jbyte*)priv);
-            } else {
-                (*env)->SetByteArrayRegion(env, privateKey, 0, privSz,
-                                                            (const jbyte*)priv);
-            }
-
-            setByteArrayMember(env, this, "privateKey", privateKey);
-            if ((*env)->ExceptionOccurred(env)) {
-                /* if exception raised, skip any additional JNI functions */
-                exceptionThrown = 1;
-            }
-
-        } else {
-            throwWolfCryptException(env, "Failed to allocate privateKey");
-            exceptionThrown = 1;
+        jbyteArray publicKey  = NULL;
+        if (!privateKey) {
+            (*env)->ExceptionClear(env);
+            throwOutOfMemoryException(env, "Failed to allocate privateKey");
         }
 
-        if (publicKey && (exceptionThrown == 0)) {
-            if (lBitPub) {
-                (*env)->SetByteArrayRegion(env, publicKey, 0, 1,
-                                                            (const jbyte*)lBit);
-                (*env)->SetByteArrayRegion(env, publicKey, 1, pubSz,
-                                                             (const jbyte*)pub);
-            } else {
-                (*env)->SetByteArrayRegion(env, publicKey, 0, pubSz,
-                                                             (const jbyte*)pub);
+        if (!(*env)->ExceptionOccurred(env)) {
+            publicKey = (*env)->NewByteArray(env, lBitPub + pubSz);
+            if (!publicKey) {
+                (*env)->ExceptionClear(env);
+                throwOutOfMemoryException(env, "Failed to allocate publicKey");
             }
+        }
 
+        if (!(*env)->ExceptionOccurred(env)) {
+            if (lBitPriv) {
+                (*env)->SetByteArrayRegion(env, privateKey, 0, 1,
+                                                        (const jbyte*)lBit);
+                (*env)->SetByteArrayRegion(env, privateKey, 1, privSz,
+                                                        (const jbyte*)priv);
+            }
+            else {
+                (*env)->SetByteArrayRegion(env, privateKey, 0, privSz,
+                                                        (const jbyte*)priv);
+            }
+            setByteArrayMember(env, this, "privateKey", privateKey);
+        }
+
+        /* if exception raised, skip any additional JNI functions */
+        if (!(*env)->ExceptionOccurred(env)) {
+            if (lBitPub) {
+                (*env)->SetByteArrayRegion(env, publicKey, 0,
+                                                1, (const jbyte*)lBit);
+                (*env)->SetByteArrayRegion(env, publicKey, 1,
+                                                pubSz, (const jbyte*)pub);
+            }
+            else {
+                (*env)->SetByteArrayRegion(env, publicKey, 0,
+                                                pubSz, (const jbyte*)pub);
+            }
             setByteArrayMember(env, this, "publicKey", publicKey);
-        } else {
-            throwWolfCryptException(env, "Failed to allocate publicKey");
         }
     } else {
         throwWolfCryptExceptionFromError(env, ret);
@@ -291,16 +367,25 @@ Java_com_wolfssl_wolfcrypt_Dh_wc_1DhGenerateKeyPair(
     LogStr("wc_DhGenerateKeyPair(key, rng, priv, privSz, pub, pubSz) = %d\n",
         ret);
     LogStr("private[%u]: [%p]\n", privSz, priv);
-    LogHex(priv, 0, privSz);
     LogStr("public[%u]: [%p]\n", pubSz, pub);
     LogHex(pub, 0, pubSz);
 
     if (priv != NULL) {
+    #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+        !defined(WOLFSSL_NO_FORCE_ZERO)
+        wc_ForceZero(priv, privSz);
+    #else
         XMEMSET(priv, 0, privSz);
+    #endif
         XFREE(priv, NULL, DYNAMIC_TYPE_TMP_BUFFER);
     }
     if (pub != NULL) {
+    #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+        !defined(WOLFSSL_NO_FORCE_ZERO)
+        wc_ForceZero(pub, pubSz);
+    #else
         XMEMSET(pub, 0, pubSz);
+    #endif
         XFREE(pub, NULL, DYNAMIC_TYPE_TMP_BUFFER);
     }
 #else
@@ -361,6 +446,8 @@ Java_com_wolfssl_wolfcrypt_Dh_wc_1DhAgree(
     byte* pub  = NULL;
     byte* secret = NULL;
     word32 privSz = 0, pubSz = 0, secretSz = 0;
+    word32 pSz = 0, qSz = 0, gSz = 0;
+    jboolean privIsCopy = JNI_FALSE;
 
     key = (DhKey*) getNativeStruct(env, this);
     if ((*env)->ExceptionOccurred(env)) {
@@ -368,7 +455,7 @@ Java_com_wolfssl_wolfcrypt_Dh_wc_1DhAgree(
         return NULL;
     }
 
-    priv   = getByteArray(env, priv_object);
+    priv   = getByteArrayIsCopy(env, priv_object, &privIsCopy);
     privSz = getByteArrayLength(env, priv_object);
     pub    = getByteArray(env, pub_object);
     pubSz  = getByteArrayLength(env, pub_object);
@@ -377,11 +464,19 @@ Java_com_wolfssl_wolfcrypt_Dh_wc_1DhAgree(
      * DH_MAX_SIZE is in bits, so convert to bytes and round up if needed. */
     secretSz = (DH_MAX_SIZE + 7) / 8;
 
+    /* wc_DhAgree() does not bound its output by secretSz, and heap math
+     * allows p larger than DH_MAX_SIZE, so grow the buffer to fit p */
+    if ((key != NULL) && (wc_DhExportParamsRaw(key, NULL, &pSz, NULL, &qSz,
+        NULL, &gSz) == LENGTH_ONLY_E) && (pSz > secretSz)) {
+        secretSz = pSz;
+    }
+
     secret = XMALLOC(secretSz, NULL, DYNAMIC_TYPE_TMP_BUFFER);
     if (secret == NULL) {
         throwOutOfMemoryException(
             env, "Failed to allocate shared secret buffer");
 
+        zeroizeByteArrayCopy(priv, privSz, privIsCopy);
         releaseByteArray(env, priv_object, priv, JNI_ABORT);
         releaseByteArray(env, pub_object, pub, JNI_ABORT);
 
@@ -414,13 +509,18 @@ Java_com_wolfssl_wolfcrypt_Dh_wc_1DhAgree(
     LogStr("wc_DhAgree(key, secret, secretSz, priv, privSz, pub, pubSz) = %d\n",
         ret);
     LogStr("secret[%u]: [%p]\n", secretSz, secret);
-    LogHex(secret, 0, secretSz);
 
     if (secret != NULL) {
+    #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+        !defined(WOLFSSL_NO_FORCE_ZERO)
+        wc_ForceZero(secret, secretSz);
+    #else
         XMEMSET(secret, 0, secretSz);
+    #endif
         XFREE(secret, NULL, DYNAMIC_TYPE_TMP_BUFFER);
     }
 
+    zeroizeByteArrayCopy(priv, privSz, privIsCopy);
     releaseByteArray(env, priv_object, priv, JNI_ABORT);
     releaseByteArray(env, pub_object, pub, JNI_ABORT);
 #else
@@ -605,8 +705,10 @@ Java_com_wolfssl_wolfcrypt_Dh_wc_1DhGenerateParams(
     DhKey* dh = NULL;
     RNG* rng = NULL;
     byte* p = NULL;
+    byte* q = NULL;
     byte* g = NULL;
     word32 pSz = 0;
+    word32 qSz = 0;
     word32 gSz = 0;
 
     /* Get RNG object */
@@ -647,11 +749,16 @@ Java_com_wolfssl_wolfcrypt_Dh_wc_1DhGenerateParams(
         return NULL;
     }
 
-    /* Get sizes for p and g - use modSz in bytes as buffer size */
-    pSz = (modSz + 7) / 8;  /* modSz is in bits, convert to bytes */
-    gSz = (modSz + 7) / 8;
+    /* Get sizes for p, q and g */
+    ret = wc_DhExportParamsRaw(dh, NULL, &pSz, NULL, &qSz, NULL, &gSz);
+    if (ret != LENGTH_ONLY_E) {
+        wc_FreeDhKey(dh);
+        XFREE(dh, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+        throwWolfCryptExceptionFromError(env, ret);
+        return NULL;
+    }
 
-    /* Allocate buffers for p and g */
+    /* Allocate buffers for p, q and g */
     p = (byte*)XMALLOC(pSz, NULL, DYNAMIC_TYPE_TMP_BUFFER);
     if (p == NULL) {
         wc_FreeDhKey(dh);
@@ -671,8 +778,20 @@ Java_com_wolfssl_wolfcrypt_Dh_wc_1DhGenerateParams(
     }
     XMEMSET(g, 0, gSz);
 
-    /* Export parameters from DhKey */
-    ret = wc_DhExportParamsRaw(dh, p, &pSz, NULL, NULL, g, &gSz);
+    q = (byte*)XMALLOC(qSz, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+    if (q == NULL) {
+        XFREE(p, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+        XFREE(g, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+        wc_FreeDhKey(dh);
+        XFREE(dh, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+        throwOutOfMemoryException(env, "Failed to allocate q buffer");
+        return NULL;
+    }
+    XMEMSET(q, 0, qSz);
+
+    /* Native requires a q buffer, q is not returned */
+    ret = wc_DhExportParamsRaw(dh, p, &pSz, q, &qSz, g, &gSz);
+    XFREE(q, NULL, DYNAMIC_TYPE_TMP_BUFFER);
     if (ret != 0) {
         XFREE(p, NULL, DYNAMIC_TYPE_TMP_BUFFER);
         XFREE(g, NULL, DYNAMIC_TYPE_TMP_BUFFER);
@@ -740,6 +859,7 @@ Java_com_wolfssl_wolfcrypt_Dh_wc_1DhImportKeyPair(
     byte* p    = NULL;
     byte* g    = NULL;
     word32 privSz = 0, pubSz = 0, pSz = 0, gSz = 0;
+    jboolean privIsCopy = JNI_FALSE;
 
     key = (DhKey*) getNativeStruct(env, this);
     if ((*env)->ExceptionOccurred(env)) {
@@ -771,7 +891,7 @@ Java_com_wolfssl_wolfcrypt_Dh_wc_1DhImportKeyPair(
     if (ret == 0) {
         /* Get private key if provided */
         if (priv_object != NULL) {
-            priv = getByteArray(env, priv_object);
+            priv = getByteArrayIsCopy(env, priv_object, &privIsCopy);
             privSz = getByteArrayLength(env, priv_object);
         }
 
@@ -792,6 +912,7 @@ Java_com_wolfssl_wolfcrypt_Dh_wc_1DhImportKeyPair(
     releaseByteArray(env, p_object, p, JNI_ABORT);
     releaseByteArray(env, g_object, g, JNI_ABORT);
     if (priv_object != NULL) {
+        zeroizeByteArrayCopy(priv, privSz, privIsCopy);
         releaseByteArray(env, priv_object, priv, JNI_ABORT);
     }
     if (pub_object != NULL) {
@@ -825,6 +946,7 @@ Java_com_wolfssl_wolfcrypt_Dh_wc_1DhExportKeyPair(
     byte* priv = NULL;
     byte* pub = NULL;
     word32 privSz = 0, pubSz = 0;
+    word32 pSz = 0, qSz = 0, gSz = 0;
     jbyteArray privArray = NULL;
     jbyteArray pubArray = NULL;
 
@@ -839,12 +961,14 @@ Java_com_wolfssl_wolfcrypt_Dh_wc_1DhExportKeyPair(
         return NULL;
     }
 
-    /* Get sizes for private and public keys */
-    ret = wc_DhExportKeyPair(key, NULL, &privSz, NULL, &pubSz);
-    if (ret != LENGTH_ONLY_E && ret != 0) {
+    /* wc_DhExportKeyPair() has no size query, p bounds both priv and pub */
+    ret = wc_DhExportParamsRaw(key, NULL, &pSz, NULL, &qSz, NULL, &gSz);
+    if (ret != LENGTH_ONLY_E) {
         throwWolfCryptExceptionFromError(env, ret);
         return NULL;
     }
+    privSz = pSz;
+    pubSz = pSz;
 
     /* Allocate buffers */
     priv = (byte*)XMALLOC(privSz, NULL, DYNAMIC_TYPE_TMP_BUFFER);
@@ -856,7 +980,12 @@ Java_com_wolfssl_wolfcrypt_Dh_wc_1DhExportKeyPair(
 
     pub = (byte*)XMALLOC(pubSz, NULL, DYNAMIC_TYPE_TMP_BUFFER);
     if (pub == NULL) {
+    #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+        !defined(WOLFSSL_NO_FORCE_ZERO)
+        wc_ForceZero(priv, privSz);
+    #else
         XMEMSET(priv, 0, privSz);
+    #endif
         XFREE(priv, NULL, DYNAMIC_TYPE_TMP_BUFFER);
         throwOutOfMemoryException(env, "Failed to allocate public key buffer");
         return NULL;
@@ -902,11 +1031,21 @@ Java_com_wolfssl_wolfcrypt_Dh_wc_1DhExportKeyPair(
 
     /* Clean up */
     if (priv != NULL) {
+    #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+        !defined(WOLFSSL_NO_FORCE_ZERO)
+        wc_ForceZero(priv, privSz);
+    #else
         XMEMSET(priv, 0, privSz);
+    #endif
         XFREE(priv, NULL, DYNAMIC_TYPE_TMP_BUFFER);
     }
     if (pub != NULL) {
+    #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+        !defined(WOLFSSL_NO_FORCE_ZERO)
+        wc_ForceZero(pub, pubSz);
+    #else
         XMEMSET(pub, 0, pubSz);
+    #endif
         XFREE(pub, NULL, DYNAMIC_TYPE_TMP_BUFFER);
     }
 
@@ -932,6 +1071,7 @@ Java_com_wolfssl_wolfcrypt_Dh_wc_1DhExportParams(
     byte* p = NULL;
     byte* g = NULL;
     byte* q = NULL;
+    byte qDummy = 0;
     word32 pSz = 0, gSz = 0, qSz = 0;
     jbyteArray pArray = NULL;
     jbyteArray gArray = NULL;
@@ -949,20 +1089,13 @@ Java_com_wolfssl_wolfcrypt_Dh_wc_1DhExportParams(
         return NULL;
     }
 
-    /* Get sizes - try with q first */
+    /* Get sizes for p, q and g */
     ret = wc_DhExportParamsRaw(key, NULL, &pSz, NULL, &qSz, NULL, &gSz);
-    if (ret != LENGTH_ONLY_E && ret != 0) {
-        /* Try without q */
-        ret = wc_DhExportParamsRaw(key, NULL, &pSz, NULL, NULL, NULL, &gSz);
-        if (ret != LENGTH_ONLY_E && ret != 0) {
-            throwWolfCryptExceptionFromError(env, ret);
-            return NULL;
-        }
-        hasQ = 0;
+    if (ret != LENGTH_ONLY_E) {
+        throwWolfCryptExceptionFromError(env, ret);
+        return NULL;
     }
-    else {
-        hasQ = (qSz > 0);
-    }
+    hasQ = (qSz > 0);
 
     /* Allocate buffers */
     p = (byte*)XMALLOC(pSz, NULL, DYNAMIC_TYPE_TMP_BUFFER);
@@ -991,8 +1124,9 @@ Java_com_wolfssl_wolfcrypt_Dh_wc_1DhExportParams(
         XMEMSET(q, 0, qSz);
     }
 
-    /* Export parameters */
-    ret = wc_DhExportParamsRaw(key, p, &pSz, q, hasQ ? &qSz : NULL, g, &gSz);
+    /* Native requires a q buffer even when the key has no q */
+    ret = wc_DhExportParamsRaw(key, p, &pSz, hasQ ? q : &qDummy, &qSz,
+        g, &gSz);
 
     if (ret == 0) {
         /* Create byte arrays */
@@ -1068,6 +1202,7 @@ Java_com_wolfssl_wolfcrypt_Dh_wc_1DhPrivateKeyDecode(
     byte* pkcs8 = NULL;
     word32 pkcs8Sz = 0;
     word32 idx = 0;
+    jboolean pkcs8IsCopy = JNI_FALSE;
 
     key = (DhKey*) getNativeStruct(env, this);
     if ((*env)->ExceptionOccurred(env)) {
@@ -1080,7 +1215,7 @@ Java_com_wolfssl_wolfcrypt_Dh_wc_1DhPrivateKeyDecode(
         return NULL;
     }
 
-    pkcs8 = getByteArray(env, pkcs8_object);
+    pkcs8 = getByteArrayIsCopy(env, pkcs8_object, &pkcs8IsCopy);
     pkcs8Sz = getByteArrayLength(env, pkcs8_object);
 
     if (pkcs8 == NULL) {
@@ -1108,6 +1243,7 @@ Java_com_wolfssl_wolfcrypt_Dh_wc_1DhPrivateKeyDecode(
 
     LogStr("wc_DhKeyDecode(pkcs8=%p, key=%p) = %d\n", pkcs8, key, ret);
 
+    zeroizeByteArrayCopy(pkcs8, pkcs8Sz, pkcs8IsCopy);
     releaseByteArray(env, pkcs8_object, pkcs8, JNI_ABORT);
 
     if (ret != 0) {
@@ -1169,12 +1305,15 @@ Java_com_wolfssl_wolfcrypt_Dh_wc_1DhPrivateKeyEncode(
     ret = wc_DhPrivKeyToDer(key, der, &derSz);
     PRIVATE_KEY_LOCK();
 
+    LogStr("wc_DhPrivKeyToDer(key=%p) = %d\n", key, ret);
+
     if (ret >= 0) {
         derSz = ret;  /* Actual size written */
         result = (*env)->NewByteArray(env, derSz);
         if (result) {
             (*env)->SetByteArrayRegion(env, result, 0, derSz,
                 (const jbyte*)der);
+            ret = 0;
         }
         else {
             LogStr("Failed to allocate result array\n");
@@ -1182,11 +1321,14 @@ Java_com_wolfssl_wolfcrypt_Dh_wc_1DhPrivateKeyEncode(
         }
     }
 
-    LogStr("wc_DhPrivKeyToDer(key=%p) = %d\n", key, ret);
-
     /* Clean up */
     if (der != NULL) {
+    #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+        !defined(WOLFSSL_NO_FORCE_ZERO)
+        wc_ForceZero(der, derSz);
+    #else
         XMEMSET(der, 0, derSz);
+    #endif
         XFREE(der, NULL, DYNAMIC_TYPE_TMP_BUFFER);
     }
 
@@ -1234,9 +1376,38 @@ Java_com_wolfssl_wolfcrypt_Dh_wc_1DhPublicKeyDecode(
 
     /* Decode X.509 public key */
     ret = wc_DhKeyDecode(x509, &idx, key, x509Sz);
+    LogStr("wc_DhKeyDecode(x509=%p, key=%p) = %d\n", x509, key, ret);
+
+#ifdef WOLFSSL_DH_EXTRA
+    if (ret == 0) {
+        /* Fail fast on an out of range public key. wc_DhAgree also validates
+         * at use. Export the decoded Y to validate. */
+        byte* pubVal = NULL;
+        word32 pubValSz = (DH_MAX_SIZE + 7) / 8;
+
+        pubVal = (byte*)XMALLOC(pubValSz, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+        if (pubVal == NULL) {
+            ret = MEMORY_E;
+        }
+        else {
+            ret = wc_DhExportKeyPair(key, NULL, NULL, pubVal, &pubValSz);
+            if (ret == 0) {
+                ret = wc_DhCheckPubKey(key, pubVal, pubValSz);
+            }
+        #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+            !defined(WOLFSSL_NO_FORCE_ZERO)
+            wc_ForceZero(pubVal, (DH_MAX_SIZE + 7) / 8);
+        #else
+            XMEMSET(pubVal, 0, (DH_MAX_SIZE + 7) / 8);
+        #endif
+            XFREE(pubVal, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+        }
+        LogStr("DH public key validation = %d\n", ret);
+    }
+#endif
 
     if (ret == 0) {
-        /* Return the same DER data (validated) */
+        /* Return the DER as passed in */
         result = (*env)->NewByteArray(env, x509Sz);
         if (result) {
             (*env)->SetByteArrayRegion(env, result, 0, x509Sz,
@@ -1247,8 +1418,6 @@ Java_com_wolfssl_wolfcrypt_Dh_wc_1DhPublicKeyDecode(
             ret = MEMORY_E;
         }
     }
-
-    LogStr("wc_DhKeyDecode(x509=%p, key=%p) = %d\n", x509, key, ret);
 
     releaseByteArray(env, x509_object, x509, JNI_ABORT);
 
@@ -1306,20 +1475,21 @@ Java_com_wolfssl_wolfcrypt_Dh_wc_1DhPublicKeyEncode(
     /* Encode X.509 public key */
     ret = wc_DhPubKeyToDer(key, der, &derSz);
 
+    LogStr("wc_DhPubKeyToDer(key=%p) = %d\n", key, ret);
+
     if (ret >= 0) {
         derSz = ret;  /* Actual size written */
         result = (*env)->NewByteArray(env, derSz);
         if (result) {
             (*env)->SetByteArrayRegion(env, result, 0, derSz,
                 (const jbyte*)der);
+            ret = 0;
         }
         else {
             LogStr("Failed to allocate result array\n");
             ret = MEMORY_E;
         }
     }
-
-    LogStr("wc_DhPubKeyToDer(key=%p) = %d\n", key, ret);
 
     /* Clean up */
     if (der != NULL) {

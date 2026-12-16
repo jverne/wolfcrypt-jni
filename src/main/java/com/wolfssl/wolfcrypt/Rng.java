@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -94,7 +94,9 @@ public class Rng extends NativeStruct {
     /**
      * Generate random block of data
      *
-     * Data size will be buffer.remaining() - buffer.position()
+     * Generates buffer.remaining() bytes of random data, written starting
+     * at buffer.position(). On return buffer.position() is advanced to
+     * buffer.limit().
      *
      * @param buffer output buffer to place random data, should be direct
      *               ByteBuffer (ie: ByteBuffer.allocateDirect())

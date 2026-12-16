@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -76,11 +76,10 @@ import com.wolfssl.wolfcrypt.WolfCryptException;
  *     1. Certificate policies, and the related setters/getters. As such,
  *        validation will not return PolicyNode in CertPathBuilderResult
  *
- * Revocation checking is supported via:
- *     - CRL: If PKIXParameters.isRevocationEnabled() is true and appropriate
- *       CRLs have been loaded into CertStore Set
- *     - OCSP: via getRevocationChecker() which returns a
- *       WolfCryptPKIXRevocationChecker supporting OCSP and options
+ *     2. CRL and OCSP revocation checking during path building, configured
+ *        CertPathCheckers are not executed by engineBuild(). To check
+ *        revocation, validate the returned CertPath with CertPathValidator
+ *        and PKIXParameters configured for revocation.
  */
 public class WolfCryptPKIXCertPathBuilder extends CertPathBuilderSpi {
 
@@ -149,17 +148,18 @@ public class WolfCryptPKIXCertPathBuilder extends CertPathBuilderSpi {
 
         /* Check signature algorithm against disabled list */
         sigAlg = cert.getSigAlgName();
-        if (WolfCryptUtil.isAlgorithmDisabled(sigAlg, propertyName)) {
-            log("Algorithm constraints check failed on signature algorithm: " +
-                sigAlg);
+        if (WolfCryptUtil.isAlgorithmDisabledForCertPath(sigAlg,
+            propertyName)) {
+            log("Algorithm constraints check failed on signature " +
+                "algorithm: " + sigAlg);
             throw new CertPathBuilderException(
-                "Algorithm constraints check failed on signature algorithm: " +
-                sigAlg);
+                "Algorithm constraints check failed on signature " +
+                "algorithm: " + sigAlg);
         }
 
         /* Check public key algorithm and size against constraints */
         pubKey = cert.getPublicKey();
-        if (!WolfCryptUtil.isKeyAllowed(pubKey, propertyName)) {
+        if (!WolfCryptUtil.isKeyAllowedForCertPath(pubKey, propertyName)) {
             log("Algorithm constraints check failed on public key: " +
                 pubKey.getAlgorithm());
             throw new CertPathBuilderException(
@@ -206,7 +206,7 @@ public class WolfCryptPKIXCertPathBuilder extends CertPathBuilderSpi {
                 "Trust anchor has no public key to check algo constraints");
         }
 
-        if (!WolfCryptUtil.isKeyAllowed(pubKey, propertyName)) {
+        if (!WolfCryptUtil.isKeyAllowedForCertPath(pubKey, propertyName)) {
             log("Algorithm constraints check failed on trust " +
                 "anchor public key: " + pubKey.getAlgorithm());
             throw new CertPathBuilderException(
@@ -273,7 +273,8 @@ public class WolfCryptPKIXCertPathBuilder extends CertPathBuilderSpi {
             }
 
             if (signerKey != null &&
-                !WolfCryptUtil.isKeyAllowed(signerKey, propertyName)) {
+                !WolfCryptUtil.isKeyAllowedForCertPath(signerKey,
+                    propertyName)) {
 
                 String certName =
                     path.get(i).getSubjectX500Principal().getName();
@@ -458,6 +459,27 @@ public class WolfCryptPKIXCertPathBuilder extends CertPathBuilderSpi {
     }
 
     /**
+     * Check if a certificate is self-issued, subject and issuer names match.
+     *
+     * Unlike self-signed, this does not require a self-signature. Per RFC 5280
+     * section 6.1.4(l), self-issued intermediates do not count against a CA's
+     * pathLenConstraint.
+     *
+     * @param cert certificate to check
+     *
+     * @return true if subject equals issuer, otherwise false
+     */
+    private boolean isSelfIssued(X509Certificate cert) {
+
+        if (cert == null) {
+            return false;
+        }
+
+        return cert.getSubjectX500Principal().equals(
+            cert.getIssuerX500Principal());
+    }
+
+    /**
      * Find potential issuer certificates for a given certificate.
      *
      * Searches through CertStores for certificates where the subject
@@ -466,11 +488,14 @@ public class WolfCryptPKIXCertPathBuilder extends CertPathBuilderSpi {
      * @param cert certificate for which to find issuers
      * @param certStores list of CertStores to search
      * @param anchors set of trust anchors (also potential issuers)
+     * @param minPathLen minimum BasicConstraints pathLenConstraint a
+     *        candidate issuer must have, the number of CA certs already
+     *        below it in the chain.
      *
      * @return list of potential issuer certificates
      */
     private List<X509Certificate> findIssuers(X509Certificate cert,
-        List<CertStore> certStores, Set<TrustAnchor> anchors) {
+        List<CertStore> certStores, Set<TrustAnchor> anchors, int minPathLen) {
 
         if (cert == null) {
             return new ArrayList<>();
@@ -496,8 +521,9 @@ public class WolfCryptPKIXCertPathBuilder extends CertPathBuilderSpi {
                     for (Certificate c : certs) {
                         if (c instanceof X509Certificate) {
                             X509Certificate x509Cert = (X509Certificate) c;
-                            /* Must be a CA certificate */
-                            if (x509Cert.getBasicConstraints() >= 0) {
+                            /* getBasicConstraints() returns -1 for non-CA, so
+                             * this enforces both CA and pathLenConstraint. */
+                            if (x509Cert.getBasicConstraints() >= minPathLen) {
                                 issuers.add(x509Cert);
                             }
                         }
@@ -572,6 +598,16 @@ public class WolfCryptPKIXCertPathBuilder extends CertPathBuilderSpi {
 
         /* Build path from target to trust anchor */
         while (true) {
+            /* Enforce maxPathLength as per-iteration depth budget so oversized
+             * chain is rejected before signature checks. maxPathLength of -1
+             * means unlimited. */
+            if ((maxPathLength >= 0) && ((path.size() - 1) > maxPathLength)) {
+                throw new CertPathBuilderException(
+                    "Certificate path exceeds maximum length: " +
+                    maxPathLength + " (found " + (path.size() - 1) +
+                    " intermediate CA certificate(s))");
+            }
+
             /* Check if current cert is issued by a trust anchor */
             TrustAnchor anchor = isIssuedByTrustAnchor(current, anchors);
             if (anchor != null) {
@@ -588,9 +624,17 @@ public class WolfCryptPKIXCertPathBuilder extends CertPathBuilderSpi {
                     current.getSubjectX500Principal().getName());
             }
 
-            /* Find potential issuers */
+            /* Issuer's pathLenConstraint required to allow the non-self-issued
+             * CA certs below it. path[0] is the target, not a CA, so it is
+             * excluded. */
+            int minPathLen = 0;
+            for (int i = 1; i < path.size(); i++) {
+                if (!isSelfIssued(path.get(i))) {
+                    minPathLen++;
+                }
+            }
             List<X509Certificate> issuers =
-                findIssuers(current, certStores, anchors);
+                findIssuers(current, certStores, anchors, minPathLen);
 
             if (issuers.isEmpty()) {
                 throw new CertPathBuilderException(
@@ -655,20 +699,6 @@ public class WolfCryptPKIXCertPathBuilder extends CertPathBuilderSpi {
                 throw new CertPathBuilderException(
                     "No valid issuer found for certificate: " +
                     current.getSubjectX500Principal().getName());
-            }
-        }
-
-        /* Check path length constraint after path is complete.
-         * maxPathLength is maximum number of intermediate CA certificates
-         * allowed between end entity and trust anchor. maxPathLength of
-         * -1 means unlimited (no constraints). */
-        if (maxPathLength >= 0) {
-            int numCACerts = path.size() - 1; /* exclude target cert */
-            if (numCACerts > maxPathLength) {
-                throw new CertPathBuilderException(
-                    "Certificate path exceeds maximum length: " +
-                    maxPathLength + " (found " + numCACerts +
-                    " intermediate CA certificate(s))");
             }
         }
 
@@ -1174,14 +1204,13 @@ public class WolfCryptPKIXCertPathBuilder extends CertPathBuilderSpi {
     }
 
     /**
-     * Returns a CertPathChecker that this implementation uses to check
-     * the revocation status of certificates.
+     * Returns a WolfCryptPKIXRevocationChecker supporting OCSP and CRL
+     * checking.
      *
-     * This implementation returns a WolfCryptPKIXRevocationChecker that
-     * supports both OCSP and CRL checking.
+     * Path building does not execute this checker. To check revocation, add
+     * it to PKIXParameters and validate the built path with CertPathValidator.
      *
-     * @return a CertPathChecker object that this implementation uses to
-     *         check the revocation status of certificates.
+     * @return a WolfCryptPKIXRevocationChecker for use with CertPathValidator
      */
     @Override
     public CertPathChecker engineGetRevocationChecker() {

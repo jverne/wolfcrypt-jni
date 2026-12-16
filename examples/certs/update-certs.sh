@@ -22,7 +22,11 @@ if [ -z "$1" ]; then
     printf "\tExample use ./update-certs.sh ~/wolfssl/certs\n"
     exit 1;
 fi
-CERT_LOCATION=$1
+CERT_LOCATION="$1"
+if [ ! -d "$CERT_LOCATION" ]; then
+    printf "Error: %s is not a directory\n" "$CERT_LOCATION"
+    exit 1
+fi
 
 # Copy cert files from wolfssl/certs to local examples/certs
 certList=(
@@ -74,13 +78,197 @@ certList=(
     "rsapss/server-rsapss-priv.der"
 )
 
+# ML-DSA certs/keys are newer than the latest wolfSSL release, copy them only
+# when present so this script keeps working against released wolfSSL cert
+# directories (warn-and-skip instead of abort).
+mldsaCertList=(
+    "mldsa/mldsa44-cert.pem"
+    "mldsa/mldsa44-cert.der"
+    "mldsa/mldsa44-key.pem"
+    "mldsa/mldsa44_pub-spki.der"
+    "mldsa/mldsa65-cert.pem"
+    "mldsa/mldsa65-cert.der"
+    "mldsa/mldsa65-key.pem"
+    "mldsa/mldsa65_pub-spki.der"
+    "mldsa/mldsa87-cert.pem"
+    "mldsa/mldsa87-cert.der"
+    "mldsa/mldsa87-key.pem"
+    "mldsa/mldsa87_pub-spki.der"
+)
+
+# XMSS/XMSS^MT (RFC 8391) verify-only test cert.
+# See examples/certs/xmss/README for how it was generated.
+xmssCertList=(
+    "xmss/xmss_root_cert.der"
+)
+
+lmsCertList=(
+    "lms/bc_lms_native_bc_root.der"
+)
+
+# Ed25519 / Ed448 certs + PKCS#8 keys (RFC 8410), used by the wolfJCE WKS
+# KeyStore tests and BuildEdDSAKeystores.java. Copied from native wolfSSL
+# certs/ed25519/ and certs/ed448/ when present.
+ed25519CertList=(
+    "ed25519/ca-ed25519.der"
+    "ed25519/ca-ed25519.pem"
+    "ed25519/ca-ed25519-key.der"
+    "ed25519/ca-ed25519-key.pem"
+    "ed25519/ca-ed25519-priv.der"
+    "ed25519/ca-ed25519-priv.pem"
+    "ed25519/client-ed25519.der"
+    "ed25519/client-ed25519.pem"
+    "ed25519/client-ed25519-key.der"
+    "ed25519/client-ed25519-key.pem"
+    "ed25519/client-ed25519-priv.der"
+    "ed25519/client-ed25519-priv.pem"
+    "ed25519/root-ed25519.der"
+    "ed25519/root-ed25519.pem"
+    "ed25519/root-ed25519-key.der"
+    "ed25519/root-ed25519-key.pem"
+    "ed25519/root-ed25519-priv.der"
+    "ed25519/root-ed25519-priv.pem"
+    "ed25519/server-ed25519.der"
+    "ed25519/server-ed25519.pem"
+    "ed25519/server-ed25519-key.der"
+    "ed25519/server-ed25519-key.pem"
+    "ed25519/server-ed25519-priv.der"
+    "ed25519/server-ed25519-priv.pem"
+)
+ed448CertList=(
+    "ed448/ca-ed448.der"
+    "ed448/ca-ed448.pem"
+    "ed448/ca-ed448-key.der"
+    "ed448/ca-ed448-key.pem"
+    "ed448/ca-ed448-priv.der"
+    "ed448/ca-ed448-priv.pem"
+    "ed448/client-ed448.der"
+    "ed448/client-ed448.pem"
+    "ed448/client-ed448-key.der"
+    "ed448/client-ed448-key.pem"
+    "ed448/client-ed448-priv.der"
+    "ed448/client-ed448-priv.pem"
+    "ed448/root-ed448.der"
+    "ed448/root-ed448.pem"
+    "ed448/root-ed448-key.der"
+    "ed448/root-ed448-key.pem"
+    "ed448/root-ed448-priv.der"
+    "ed448/root-ed448-priv.pem"
+    "ed448/server-ed448.der"
+    "ed448/server-ed448.pem"
+    "ed448/server-ed448-key.der"
+    "ed448/server-ed448-key.pem"
+    "ed448/server-ed448-priv.der"
+    "ed448/server-ed448-priv.pem"
+)
+
+# SLH-DSA (FIPS 205) self-signed root certs + private keys, used by the
+# wolfJCE WKS KeyStore tests. Copied from native wolfSSL certs/slhdsa/ when
+# present.
+slhdsaCertList=(
+    "slhdsa/root-slhdsa-sha2-128s.pem"
+    "slhdsa/root-slhdsa-sha2-128s-priv.pem"
+    "slhdsa/root-slhdsa-shake-128s.pem"
+    "slhdsa/root-slhdsa-shake-128s-priv.pem"
+)
+
 for i in ${!certList[@]};
 do
     printf "Updating: ${certList[$i]}\n"
-    cp $CERT_LOCATION/${certList[$i]} ./${certList[$i]}
+    cp -- "$CERT_LOCATION/${certList[$i]}" "./${certList[$i]}"
     if [ $? -ne 0 ]; then
         printf "Failed to copy cert: ${certList[$i]}\n"
         exit 1
+    fi
+done
+
+if [ -d "$CERT_LOCATION/mldsa" ]; then
+    for i in ${!mldsaCertList[@]};
+    do
+        printf "Updating: ${mldsaCertList[$i]}\n"
+        cp -- "$CERT_LOCATION/${mldsaCertList[$i]}" "./${mldsaCertList[$i]}"
+        if [ $? -ne 0 ]; then
+            printf "Warning: skipped missing ML-DSA cert: "
+            printf "${mldsaCertList[$i]}\n"
+        fi
+    done
+else
+    printf "Notice: $CERT_LOCATION/mldsa not found, skipping ML-DSA\n"
+    printf "certs (provided wolfSSL predates them), keeping existing\n"
+    printf "local copies\n"
+fi
+
+if [ -d "$CERT_LOCATION/xmss" ]; then
+    for i in ${!xmssCertList[@]};
+    do
+        printf "Updating: ${xmssCertList[$i]}\n"
+        cp -- "$CERT_LOCATION/${xmssCertList[$i]}" "./${xmssCertList[$i]}"
+        if [ $? -ne 0 ]; then
+            printf "Warning: skipped missing XMSS cert: "
+            printf "${xmssCertList[$i]}\n"
+        fi
+    done
+else
+    printf "Notice: $CERT_LOCATION/xmss not found, skipping XMSS\n"
+    printf "certs (provided wolfSSL predates them), keeping existing\n"
+    printf "local copies\n"
+fi
+
+if [ -d "$CERT_LOCATION/lms" ]; then
+    for i in ${!lmsCertList[@]};
+    do
+        printf "Updating: ${lmsCertList[$i]}\n"
+        cp -- "$CERT_LOCATION/${lmsCertList[$i]}" "./${lmsCertList[$i]}"
+        if [ $? -ne 0 ]; then
+            printf "Warning: skipped missing LMS cert: "
+            printf "${lmsCertList[$i]}\n"
+        fi
+    done
+else
+    printf "Notice: $CERT_LOCATION/lms not found, skipping LMS\n"
+    printf "certs (provided wolfSSL predates them), keeping existing\n"
+    printf "local copies\n"
+fi
+
+if [ -d "$CERT_LOCATION/slhdsa" ]; then
+    for i in ${!slhdsaCertList[@]};
+    do
+        printf "Updating: ${slhdsaCertList[$i]}\n"
+        cp -- "$CERT_LOCATION/${slhdsaCertList[$i]}" "./${slhdsaCertList[$i]}"
+        if [ $? -ne 0 ]; then
+            printf "Warning: skipped missing SLH-DSA cert: "
+            printf "${slhdsaCertList[$i]}\n"
+        fi
+    done
+else
+    printf "Notice: $CERT_LOCATION/slhdsa not found, skipping SLH-DSA\n"
+    printf "certs (provided wolfSSL predates them), keeping existing\n"
+    printf "local copies\n"
+fi
+
+for curve in ed25519 ed448; do
+    if [ "$curve" = "ed25519" ]; then
+        edList=("${ed25519CertList[@]}")
+    else
+        edList=("${ed448CertList[@]}")
+    fi
+    if [ -d "$CERT_LOCATION/$curve" ]; then
+        mkdir -p "./$curve"
+        for i in ${!edList[@]};
+        do
+            cp "$CERT_LOCATION/${edList[$i]}" "./${edList[$i]}"
+            if [ $? -ne 0 ]; then
+                printf 'Warning: skipped missing %s cert: %s\n' "$curve" \
+                    "${edList[$i]}"
+            else
+                printf 'Updating: %s\n' "${edList[$i]}"
+            fi
+        done
+    else
+        printf 'Notice: %s/%s not found, skipping %s\n' "$CERT_LOCATION" \
+            "$curve" "$curve"
+        printf "certs (provided wolfSSL predates them), keeping existing\n"
+        printf "local copies\n"
     fi
 done
 

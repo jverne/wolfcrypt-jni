@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -138,6 +138,29 @@ static int addCallbackCtx(WOLFSSL_CERT_MANAGER* cm, VerifyCallbackCtx* ctx)
     return 0;
 }
 
+/* Swap newCtx into the CallbackNode matching cm, in place.
+ *
+ * Caller must hold g_callbackMutex.
+ *
+ * Returns the displaced ctx, or NULL if no node matched. */
+static VerifyCallbackCtx* swapCallbackCtx(WOLFSSL_CERT_MANAGER* cm,
+    VerifyCallbackCtx* newCtx)
+{
+    CallbackNode* node = g_callbackList;
+    VerifyCallbackCtx* oldCtx = NULL;
+
+    while (node != NULL) {
+        if (node->cm == cm) {
+            oldCtx = node->ctx;
+            node->ctx = newCtx;
+            return oldCtx;
+        }
+        node = node->next;
+    }
+
+    return NULL;
+}
+
 /* Remove CallbackNode from global g_callbackList.
  *
  * Caller must hold g_callbackMutex. */
@@ -168,6 +191,35 @@ static void removeCallbackCtx(WOLFSSL_CERT_MANAGER* cm)
         prev = node;
         node = node->next;
     }
+}
+
+/* Remove and free the callback context registered for cm, deleting JNI global
+ * reference. Used by CertManagerClearVerify and CertManagerFree.
+ *
+ * Returns 0 on success, BAD_MUTEX_E if the list mutex cannot be locked. */
+static int freeCallbackCtx(JNIEnv* env, WOLFSSL_CERT_MANAGER* cm)
+{
+    VerifyCallbackCtx* ctx = NULL;
+
+    if (wc_LockMutex(&g_callbackMutex) != 0) {
+        return BAD_MUTEX_E;
+    }
+
+    ctx = findCallbackCtx(cm);
+    if (ctx != NULL) {
+        removeCallbackCtx(cm);
+    }
+
+    wc_UnLockMutex(&g_callbackMutex);
+
+    if (ctx != NULL) {
+        if (env != NULL && ctx->callback != NULL) {
+            (*env)->DeleteGlobalRef(env, ctx->callback);
+        }
+        XFREE(ctx, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+    }
+
+    return 0;
 }
 
 /* Extract cert DER bytes at given depth from WOLFSSL_X509_STORE_CTX into
@@ -210,7 +262,9 @@ static int nativeVerifyCallback(int preverify, WOLFSSL_X509_STORE_CTX* store)
     int errorDepth = 0;
     jint result = 0;
     JNIEnv* jenv = NULL;
+    JavaVM* jvm  = NULL;
     VerifyCallbackCtx* ctx = NULL;
+    jobject localCallback  = NULL;
     jbyteArray certDer     = NULL;
     jclass callbackClass   = NULL;
     jmethodID verifyMethod = NULL;
@@ -223,40 +277,75 @@ static int nativeVerifyCallback(int preverify, WOLFSSL_X509_STORE_CTX* store)
         return 0;
     }
 
-    /* Try to find callback by WOLFSSL_CERT_MANAGER if cm available in store */
-    if (store->store != NULL && store->store->cm != NULL) {
-        ctx = findCallbackCtx(store->store->cm);
-    }
-    else if (g_callbackList != NULL) {
-        /* When using CertManagerVerifyBuffer, we can't look up by cm pointer.
-         * Use the first callback in the list as a fallback. This works for
-         * single-threaded verification or when only one CertManager in use. */
-        ctx = g_callbackList->ctx;
+    /* wolfSSL sets store->userCtx to the WOLFSSL_CERT_MANAGER that
+     * initiated verification, use it to find the matching callback */
+    if (store->userCtx != NULL) {
+        ctx = findCallbackCtx((WOLFSSL_CERT_MANAGER*)store->userCtx);
     }
 
-    wc_UnLockMutex(&g_callbackMutex);
+    /* Fall back to the cm pointer in store if the userCtx lookup missed.
+     * Both are exact cm matches, so neither can dispatch to the wrong CM. */
+    if (ctx == NULL && store->store != NULL && store->store->cm != NULL) {
+        ctx = findCallbackCtx(store->store->cm);
+    }
+
+    /* No callbacks found, verification falls back to preverify. Logging it
+     * here for visibility. */
+    if (ctx == NULL) {
+        LogStr("nativeVerifyCallback: no callback ctx found for "
+               "userCtx=%p, cm=%p, using preverify=%d\n",
+               store->userCtx,
+               (store->store != NULL) ? (void*)store->store->cm : NULL,
+               preverify);
+    }
 
     /* No callback registered, use preverify result */
     if (ctx == NULL || ctx->callback == NULL) {
+        wc_UnLockMutex(&g_callbackMutex);
         return preverify;
     }
 
+    /* Capture jvm and take our own local reference to the callback while
+     * still holding g_callbackMutex. A concurrent CertManagerClearVerify()
+     * deletes the global reference and frees ctx after releasing the mutex,
+     * so nothing below dereferences ctx or the global reference. */
+    jvm = ctx->jvm;
+
     /* Get JNIEnv for current thread. Native callback may be called from
      * different thread than original Java thread. */
-    if ((*ctx->jvm)->GetEnv(ctx->jvm, (void**)&jenv,
-        JNI_VERSION_1_6) == JNI_EDETACHED) {
+    result = (*jvm)->GetEnv(jvm, (void**)&jenv, JNI_VERSION_1_6);
+    if (result == JNI_EDETACHED) {
 #ifdef __ANDROID__
-        result = (*ctx->jvm)->AttachCurrentThread(
-            ctx->jvm, &jenv, NULL);
+        result = (*jvm)->AttachCurrentThread(jvm, &jenv, NULL);
 #else
-        result = (*ctx->jvm)->AttachCurrentThread(
-            ctx->jvm, (void**)&jenv, NULL);
+        result = (*jvm)->AttachCurrentThread(jvm, (void**)&jenv, NULL);
 #endif
         if (result != 0) {
             /* Failed to attach, reject */
+            wc_UnLockMutex(&g_callbackMutex);
             return 0;
         }
         needsDetach = 1;
+    }
+    else if (result != JNI_OK) {
+        /* No usable JNIEnv, reject */
+        wc_UnLockMutex(&g_callbackMutex);
+        return 0;
+    }
+
+    /* Local reference keeps the callback object alive independent of ctx's
+     * global reference, which a concurrent ClearVerify may delete. */
+    localCallback = (*jenv)->NewLocalRef(jenv, ctx->callback);
+
+    wc_UnLockMutex(&g_callbackMutex);
+
+    /* ctx must not be dereferenced past this point, it may have been freed
+     * by a concurrent CertManagerClearVerify(). */
+    if (localCallback == NULL) {
+        if (needsDetach) {
+            (*jvm)->DetachCurrentThread(jvm);
+        }
+        return 0;
     }
 
     /* Get error code and depth from store */
@@ -267,13 +356,14 @@ static int nativeVerifyCallback(int preverify, WOLFSSL_X509_STORE_CTX* store)
     certDer = getCertDerAtDepth(jenv, store, errorDepth);
 
     /* Find verify() method on callback object */
-    callbackClass = (*jenv)->GetObjectClass(jenv, ctx->callback);
+    callbackClass = (*jenv)->GetObjectClass(jenv, localCallback);
     if (callbackClass == NULL) {
         if (certDer != NULL) {
             (*jenv)->DeleteLocalRef(jenv, certDer);
         }
+        (*jenv)->DeleteLocalRef(jenv, localCallback);
         if (needsDetach) {
-            (*ctx->jvm)->DetachCurrentThread(ctx->jvm);
+            (*jvm)->DetachCurrentThread(jvm);
         }
         return 0;
     }
@@ -285,14 +375,15 @@ static int nativeVerifyCallback(int preverify, WOLFSSL_X509_STORE_CTX* store)
             (*jenv)->DeleteLocalRef(jenv, certDer);
         }
         (*jenv)->DeleteLocalRef(jenv, callbackClass);
+        (*jenv)->DeleteLocalRef(jenv, localCallback);
         if (needsDetach) {
-            (*ctx->jvm)->DetachCurrentThread(ctx->jvm);
+            (*jvm)->DetachCurrentThread(jvm);
         }
         return 0;
     }
 
     /* Call Java callback.verify(preverify, error, errorDepth, certDer) */
-    result = (*jenv)->CallIntMethod(jenv, ctx->callback, verifyMethod,
+    result = (*jenv)->CallIntMethod(jenv, localCallback, verifyMethod,
         (jint)preverify, (jint)error, (jint)errorDepth, certDer);
 
     /* Check for Java exceptions, reject on exception */
@@ -313,8 +404,9 @@ static int nativeVerifyCallback(int preverify, WOLFSSL_X509_STORE_CTX* store)
         (*jenv)->DeleteLocalRef(jenv, certDer);
     }
     (*jenv)->DeleteLocalRef(jenv, callbackClass);
+    (*jenv)->DeleteLocalRef(jenv, localCallback);
     if (needsDetach) {
-        (*ctx->jvm)->DetachCurrentThread(ctx->jvm);
+        (*jvm)->DetachCurrentThread(jvm);
     }
 
     return (int)result;
@@ -349,10 +441,25 @@ JNIEXPORT jlong JNICALL Java_com_wolfssl_wolfcrypt_WolfSSLCertManager_CertManage
 JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_WolfSSLCertManager_CertManagerFree
   (JNIEnv* env, jclass jcl, jlong cmPtr)
 {
-    (void)env;
+    WOLFSSL_CERT_MANAGER* cm = (WOLFSSL_CERT_MANAGER*)(uintptr_t)cmPtr;
     (void)jcl;
 
-    wolfSSL_CertManagerFree((WOLFSSL_CERT_MANAGER*)(uintptr_t)cmPtr);
+    if (cm == NULL) {
+        return;
+    }
+
+#ifndef NO_WOLFSSL_CM_VERIFY
+    /* Reset cm callback to NULL in wolfSSL */
+    wolfSSL_CertManagerSetVerify(cm, NULL);
+#endif
+
+    /* Remove callback context for this manager so the list node and JNI
+     * global reference do not outlive it */
+    if (freeCallbackCtx(env, cm) != 0) {
+        LogStr("CertManagerFree: mutex lock failed, ctx may leak\n");
+    }
+
+    wolfSSL_CertManagerFree(cm);
 }
 
 JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_WolfSSLCertManager_CertManagerLoadCA
@@ -369,13 +476,31 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_WolfSSLCertManager_CertManager
         return (jint)BAD_FUNC_ARG;
     }
 
-    certFile = (*env)->GetStringUTFChars(env, f, 0);
-    certPath = (*env)->GetStringUTFChars(env, d, 0);
+    /* f and d are both optional, pass NULL through to native wolfSSL */
+    if (f != NULL) {
+        certFile = (*env)->GetStringUTFChars(env, f, 0);
+        if (certFile == NULL) {
+            return (jint)MEMORY_E;
+        }
+    }
+    if (d != NULL) {
+        certPath = (*env)->GetStringUTFChars(env, d, 0);
+        if (certPath == NULL) {
+            if (certFile != NULL) {
+                (*env)->ReleaseStringUTFChars(env, f, certFile);
+            }
+            return (jint)MEMORY_E;
+        }
+    }
 
     ret = wolfSSL_CertManagerLoadCA(cm, certFile, certPath);
 
-    (*env)->ReleaseStringUTFChars(env, f, certFile);
-    (*env)->ReleaseStringUTFChars(env, d, certPath);
+    if (certFile != NULL) {
+        (*env)->ReleaseStringUTFChars(env, f, certFile);
+    }
+    if (certPath != NULL) {
+        (*env)->ReleaseStringUTFChars(env, d, certPath);
+    }
 
     return (jint)ret;
 #else
@@ -397,12 +522,16 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_WolfSSLCertManager_CertManager
     WOLFSSL_CERT_MANAGER* cm = (WOLFSSL_CERT_MANAGER*)(uintptr_t)cmPtr;
     (void)jcl;
 
-    if (env == NULL || in == NULL || (sz < 0)) {
+    if (env == NULL || in == NULL || (sz < 0) ||
+        (sz > (jlong)(*env)->GetArrayLength(env, in))) {
         return BAD_FUNC_ARG;
     }
 
     buff = (byte*)(*env)->GetByteArrayElements(env, in, NULL);
-    buffSz = (*env)->GetArrayLength(env, in);
+    if (buff == NULL) {
+        return MEMORY_E;
+    }
+    buffSz = (word32)sz;
 
     ret = wolfSSL_CertManagerLoadCABuffer(cm, buff, buffSz, format);
 
@@ -419,14 +548,17 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_WolfSSLCertManager_CertManager
     byte* buff = NULL;
     WOLFSSL_CERT_MANAGER* cm = (WOLFSSL_CERT_MANAGER*)(uintptr_t)cmPtr;
     (void)jcl;
-    (void)sz;
 
-    if (env == NULL || in == NULL) {
+    if (env == NULL || in == NULL || (sz < 0) ||
+        (sz > (jlong)(*env)->GetArrayLength(env, in))) {
         return BAD_FUNC_ARG;
     }
 
     buff = (byte*)(*env)->GetByteArrayElements(env, in, NULL);
-    buffSz = (*env)->GetArrayLength(env, in);
+    if (buff == NULL) {
+        return MEMORY_E;
+    }
+    buffSz = (word32)sz;
 
     ret = wolfSSL_CertManagerLoadCABuffer_ex(cm, buff, buffSz, format, 0,
         (word32)flags);
@@ -461,12 +593,16 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_WolfSSLCertManager_CertManager
     WOLFSSL_CERT_MANAGER* cm = (WOLFSSL_CERT_MANAGER*)(uintptr_t)cmPtr;
     (void)jcl;
 
-    if (env == NULL || in == NULL || (sz < 0)) {
+    if (env == NULL || in == NULL || (sz < 0) ||
+        (sz > (jlong)(*env)->GetArrayLength(env, in))) {
         return BAD_FUNC_ARG;
     }
 
     buff = (byte*)(*env)->GetByteArrayElements(env, in, NULL);
-    buffSz = (*env)->GetArrayLength(env, in);
+    if (buff == NULL) {
+        return MEMORY_E;
+    }
+    buffSz = (word32)sz;
 
     ret = wolfSSL_CertManagerVerifyBuffer(cm, buff, buffSz, format);
 
@@ -528,12 +664,16 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_WolfSSLCertManager_CertManager
     WOLFSSL_CERT_MANAGER* cm = (WOLFSSL_CERT_MANAGER*)(uintptr_t)cmPtr;
     (void)jcl;
 
-    if (env == NULL || in == NULL || (sz < 0)) {
+    if (env == NULL || in == NULL || (sz < 0) ||
+        (sz > (jlong)(*env)->GetArrayLength(env, in))) {
         return BAD_FUNC_ARG;
     }
 
     buff = (byte*)(*env)->GetByteArrayElements(env, in, NULL);
-    buffSz = (*env)->GetArrayLength(env, in);
+    if (buff == NULL) {
+        return MEMORY_E;
+    }
+    buffSz = (word32)sz;
 
     ret = wolfSSL_CertManagerLoadCRLBuffer(cm, buff, buffSz, type);
 
@@ -637,7 +777,8 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_WolfSSLCertManager_CertManager
     WOLFSSL_CERT_MANAGER* cm = (WOLFSSL_CERT_MANAGER*)(uintptr_t)cmPtr;
     (void)jcl;
 
-    if (env == NULL || cm == NULL || cert == NULL || (sz < 0)) {
+    if (env == NULL || cm == NULL || cert == NULL || (sz < 0) ||
+        (sz > (*env)->GetArrayLength(env, cert))) {
         return BAD_FUNC_ARG;
     }
 
@@ -645,7 +786,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_WolfSSLCertManager_CertManager
     if (certBuf == NULL) {
         return MEMORY_E;
     }
-    certSz = (*env)->GetArrayLength(env, cert);
+    certSz = (word32)sz;
 
     ret = wolfSSL_CertManagerCheckOCSP(cm, certBuf, certSz);
 
@@ -668,7 +809,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_WolfSSLCertManager_CertManager
 
 /* Verify OCSP response for a certificate.
  *
- * Returns 0 (WOLFSSL_SUCCESS) on valid OCSP response, negative on error:
+ * Returns WOLFSSL_SUCCESS (1) on valid OCSP response, negative on error:
  *   BAD_FUNC_ARG (-173)  - Invalid arguments (NULL pointers, negative sizes)
  *   MEMORY_E (-125)      - Memory allocation failure
  *   ASN_PARSE_E (-140)   - Failed to parse OCSP response or certificate
@@ -692,10 +833,11 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_WolfSSLCertManager_CertManager
     OcspRequest* request = NULL;
     DecodedCert* cert_decoded = NULL;
     (void)jcl;
-    (void)responseSz;
 
     if (env == NULL || cm == NULL || response == NULL || cert == NULL ||
-        (responseSz < 0) || (certSz < 0)) {
+        (responseSz < 0) || (certSz < 0) ||
+        (responseSz > (*env)->GetArrayLength(env, response)) ||
+        (certSz > (*env)->GetArrayLength(env, cert))) {
         return BAD_FUNC_ARG;
     }
 
@@ -704,7 +846,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_WolfSSLCertManager_CertManager
     if (respBuf == NULL) {
         return MEMORY_E;
     }
-    respBufSz = (*env)->GetArrayLength(env, response);
+    respBufSz = (word32)responseSz;
 
     /* Get cert buffer and size */
     certBuf = (byte*)(*env)->GetByteArrayElements(env, cert, NULL);
@@ -713,7 +855,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_WolfSSLCertManager_CertManager
             (jbyte*)respBuf, JNI_ABORT);
         return MEMORY_E;
     }
-    certBufSz = (*env)->GetArrayLength(env, cert);
+    certBufSz = (word32)certSz;
 
     /* Allocate request and decoded cert structures */
     request = wolfSSL_OCSP_REQUEST_new();
@@ -815,14 +957,13 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_WolfSSLCertManager_OcspRespons
     const unsigned char* p = NULL;
     OcspResponse* ocspResp = NULL;
     (void)jcl;
-    (void)responseSz;
 
     if (env == NULL || response == NULL) {
         return BAD_FUNC_ARG;
     }
 
     arrLen = (*env)->GetArrayLength(env, response);
-    if (arrLen <= 0) {
+    if (arrLen <= 0 || responseSz <= 0 || responseSz > arrLen) {
         return BAD_FUNC_ARG;
     }
 
@@ -832,7 +973,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_WolfSSLCertManager_OcspRespons
     }
 
     p = (const unsigned char*)respBuf;
-    ocspResp = wolfSSL_d2i_OCSP_RESPONSE(NULL, &p, (int)arrLen);
+    ocspResp = wolfSSL_d2i_OCSP_RESPONSE(NULL, &p, (int)responseSz);
     if (ocspResp != NULL) {
         ret = wolfSSL_OCSP_response_status(ocspResp);
         wolfSSL_OCSP_RESPONSE_free(ocspResp);
@@ -858,6 +999,7 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_WolfSSLCertManager_CertManager
     int ret = 0;
     WOLFSSL_CERT_MANAGER* cm = (WOLFSSL_CERT_MANAGER*)(uintptr_t)cmPtr;
     VerifyCallbackCtx* ctx = NULL;
+    VerifyCallbackCtx* oldCtx = NULL;
     JavaVM* jvm = NULL;
     (void)jcl;
 
@@ -886,18 +1028,31 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_WolfSSLCertManager_CertManager
     }
     ctx->jvm = jvm;
 
-    /* Add context to global list */
+    /* Swap into any existing entry for this cm so repeated SetVerify does
+     * not leak the prior context */
     if (wc_LockMutex(&g_callbackMutex) != 0) {
         (*env)->DeleteGlobalRef(env, ctx->callback);
         XFREE(ctx, NULL, DYNAMIC_TYPE_TMP_BUFFER);
         return BAD_MUTEX_E;
     }
 
-    ret = addCallbackCtx(cm, ctx);
+    oldCtx = swapCallbackCtx(cm, ctx);
+    if (oldCtx == NULL) {
+        /* No existing entry, add new node */
+        ret = addCallbackCtx(cm, ctx);
+    }
 
     wc_UnLockMutex(&g_callbackMutex);
 
+    if (oldCtx != NULL) {
+        if (oldCtx->callback != NULL) {
+            (*env)->DeleteGlobalRef(env, oldCtx->callback);
+        }
+        XFREE(oldCtx, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+    }
+
     if (ret != 0) {
+        /* Registration failed, no callback was registered */
         (*env)->DeleteGlobalRef(env, ctx->callback);
         XFREE(ctx, NULL, DYNAMIC_TYPE_TMP_BUFFER);
         return ret;
@@ -922,7 +1077,6 @@ Java_com_wolfssl_wolfcrypt_WolfSSLCertManager_CertManagerClearVerify
 {
 #ifndef NO_WOLFSSL_CM_VERIFY
     WOLFSSL_CERT_MANAGER* cm = (WOLFSSL_CERT_MANAGER*)(uintptr_t)cmPtr;
-    VerifyCallbackCtx* ctx = NULL;
     (void)jcl;
 
     if (env == NULL || cm == NULL) {
@@ -932,28 +1086,8 @@ Java_com_wolfssl_wolfcrypt_WolfSSLCertManager_CertManagerClearVerify
     /* Clear callback in wolfSSL first */
     wolfSSL_CertManagerSetVerify(cm, NULL);
 
-    /* Lock mutex and find/remove callback context */
-    if (wc_LockMutex(&g_callbackMutex) != 0) {
+    if (freeCallbackCtx(env, cm) != 0) {
         return BAD_MUTEX_E;
-    }
-
-    ctx = findCallbackCtx(cm);
-    if (ctx != NULL) {
-        /* Remove from global list */
-        removeCallbackCtx(cm);
-    }
-
-    wc_UnLockMutex(&g_callbackMutex);
-
-    /* Free context if it existed */
-    if (ctx != NULL) {
-        /* Delete global reference to callback object */
-        if (ctx->callback != NULL) {
-            (*env)->DeleteGlobalRef(env, ctx->callback);
-        }
-
-        /* Free context structure */
-        XFREE(ctx, NULL, DYNAMIC_TYPE_TMP_BUFFER);
     }
 
     return WOLFSSL_SUCCESS;

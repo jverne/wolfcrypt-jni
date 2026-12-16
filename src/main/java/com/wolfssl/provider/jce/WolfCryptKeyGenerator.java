@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -37,6 +37,7 @@ import java.security.NoSuchProviderException;
 import java.security.InvalidParameterException;
 import java.security.InvalidAlgorithmParameterException;
 import java.security.spec.AlgorithmParameterSpec;
+import java.util.Arrays;
 
 /**
  * wolfCrypt JCE KeyGenerator implementation.
@@ -156,22 +157,39 @@ public class WolfCryptKeyGenerator extends KeyGeneratorSpi {
      * Sanitize SecureRandom object if in FIPS mode to ensure we are
      * using wolfCrypt FIPS DRBG.
      *
+     * If wolfCrypt FIPS is enabled and the provided SecureRandom is
+     * not from the wolfJCE provider, this method will replace it with
+     * a wolfJCE SecureRandom (HashDRBG) to maintain FIPS compliance.
+     * This handles the case where the JDK auto-provides a platform
+     * default SecureRandom (e.g. AndroidOpenSSL) when the user calls
+     * KeyGenerator.init(int keysize) without specifying a SecureRandom.
+     *
      * @param random SecureRandom object used for key generation.
      *
+     * @return original SecureRandom if non-FIPS or already wolfJCE,
+     *         otherwise a new wolfJCE SecureRandom (HashDRBG).
+     *
      * @throws InvalidParameterException if on top of wolfCrypt FIPS
-     *         and SecureRandom provider is not wolfJCE.
+     *         and unable to get wolfJCE SecureRandom.
      */
-    private void sanitizeSecureRandom(SecureRandom random)
+    private SecureRandom sanitizeSecureRandom(SecureRandom random)
         throws InvalidParameterException {
 
         if (Fips.enabled && (random != null)) {
             String randomProvider = random.getProvider().getName();
             if (!randomProvider.equals("wolfJCE")) {
-                throw new InvalidParameterException(
-                    "SecureRandom provider must be wolfJCE if " +
-                    "using wolfCrypt FIPS, current = " + randomProvider);
+                try {
+                    random = SecureRandom.getInstance("HashDRBG", "wolfJCE");
+
+                } catch (NoSuchAlgorithmException | NoSuchProviderException e) {
+                    throw new InvalidParameterException(
+                        "wolfCrypt FIPS requires wolfJCE SecureRandom but " +
+                        "unable to obtain: " + e.getMessage());
+                }
             }
         }
+
+        return random;
     }
 
     /**
@@ -181,7 +199,7 @@ public class WolfCryptKeyGenerator extends KeyGeneratorSpi {
      */
     @Override
     protected void engineInit(SecureRandom random) {
-        this.random = random;
+        this.random = sanitizeSecureRandom(random);
     }
 
     /**
@@ -220,10 +238,9 @@ public class WolfCryptKeyGenerator extends KeyGeneratorSpi {
         sanitizeKeySize(keysize);
 
         /* If using wolfCrypt FIPS, make sure this is our SecureRandom */
-        sanitizeSecureRandom(random);
+        this.random = sanitizeSecureRandom(random);
 
         this.keySizeBits = keysize;
-        this.random = random;
     }
 
     /**
@@ -235,6 +252,7 @@ public class WolfCryptKeyGenerator extends KeyGeneratorSpi {
     protected SecretKey engineGenerateKey() {
 
         byte[] keyArr = null;
+        SecretKey result = null;
 
         try {
             if (this.random == null) {
@@ -245,26 +263,36 @@ public class WolfCryptKeyGenerator extends KeyGeneratorSpi {
             return null;
         }
 
-        keyArr = new byte[(this.keySizeBits + 7) / 8];
-        this.random.nextBytes(keyArr);
+        try {
+            keyArr = new byte[(this.keySizeBits + 7) / 8];
+            this.random.nextBytes(keyArr);
 
-        log("Generating key: " + keyArr.length + " bytes");
+            log("Generating key: " + keyArr.length + " bytes");
 
-        switch (this.algoType) {
-            case WC_AES:
-            case WC_HMAC_SHA1:
-            case WC_HMAC_SHA224:
-            case WC_HMAC_SHA256:
-            case WC_HMAC_SHA384:
-            case WC_HMAC_SHA512:
-            case WC_HMAC_SHA3_224:
-            case WC_HMAC_SHA3_256:
-            case WC_HMAC_SHA3_384:
-            case WC_HMAC_SHA3_512:
-                return new SecretKeySpec(keyArr, this.algString);
-            default:
-                return null;
+            switch (this.algoType) {
+                case WC_AES:
+                case WC_HMAC_SHA1:
+                case WC_HMAC_SHA224:
+                case WC_HMAC_SHA256:
+                case WC_HMAC_SHA384:
+                case WC_HMAC_SHA512:
+                case WC_HMAC_SHA3_224:
+                case WC_HMAC_SHA3_256:
+                case WC_HMAC_SHA3_384:
+                case WC_HMAC_SHA3_512:
+                    /* SecretKeySpec clones the key bytes */
+                    result = new SecretKeySpec(keyArr, this.algString);
+                    break;
+                default:
+                    result = null;
+            }
+        } finally {
+            if (keyArr != null) {
+                Arrays.fill(keyArr, (byte)0);
+            }
         }
+
+        return result;
     }
 
     /**

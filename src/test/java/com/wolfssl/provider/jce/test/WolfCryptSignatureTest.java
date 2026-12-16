@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -28,8 +28,10 @@ import org.junit.rules.TestWatcher;
 import org.junit.runner.Description;
 import org.junit.Test;
 import org.junit.BeforeClass;
+import org.junit.Assume;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
@@ -49,8 +51,12 @@ import java.security.spec.ECGenParameterSpec;
 import java.security.spec.PSSParameterSpec;
 import java.security.spec.MGF1ParameterSpec;
 import java.security.interfaces.RSAKey;
+import java.security.interfaces.RSAPrivateKey;
 import java.security.interfaces.ECPrivateKey;
 import java.security.interfaces.ECPublicKey;
+import java.security.spec.RSAKeyGenParameterSpec;
+import java.io.Closeable;
+import java.math.BigInteger;
 
 import java.security.NoSuchProviderException;
 import java.security.NoSuchAlgorithmException;
@@ -61,6 +67,7 @@ import java.security.InvalidAlgorithmParameterException;
 import com.wolfssl.wolfcrypt.Rsa;
 import com.wolfssl.wolfcrypt.Fips;
 import com.wolfssl.wolfcrypt.FeatureDetect;
+import com.wolfssl.wolfcrypt.WolfCryptException;
 import com.wolfssl.provider.jce.WolfCryptProvider;
 import com.wolfssl.wolfcrypt.test.TimedTestWatcher;
 
@@ -1732,9 +1739,7 @@ public class WolfCryptSignatureTest {
 
     @Test
     public void testRsaPssEdgeCases()
-        throws NoSuchProviderException, NoSuchAlgorithmException,
-               SignatureException, InvalidKeyException,
-               InvalidAlgorithmParameterException {
+        throws Exception {
 
         if (!enabledAlgos.contains("RSASSA-PSS") ||
             !com.wolfssl.wolfcrypt.FeatureDetect.RsaPssEnabled()) {
@@ -1814,9 +1819,13 @@ public class WolfCryptSignatureTest {
     }
 
     private void testRsaPssMaxSaltLengths()
-        throws NoSuchProviderException, NoSuchAlgorithmException,
-               SignatureException, InvalidKeyException,
-               InvalidAlgorithmParameterException {
+        throws Exception {
+
+        if (!FeatureDetect.RsaPssLongSaltEnabled()) {
+            System.out.println("\tSkipping max salt lengths, " +
+                "long PSS salts not supported by native wolfSSL");
+            return;
+        }
 
         String message = "Testing maximum salt lengths";
         byte[] messageBytes = message.getBytes();
@@ -2088,14 +2097,165 @@ public class WolfCryptSignatureTest {
     }
 
     @Test
-    public void testRsaPssMultipleUpdates()
+    public void testRsaPssPreservesCallerParameters()
         throws NoSuchProviderException, NoSuchAlgorithmException,
                SignatureException, InvalidKeyException,
-               InvalidAlgorithmParameterException {
+               InvalidAlgorithmParameterException, Exception {
 
         if (!enabledAlgos.contains("RSASSA-PSS") ||
             !com.wolfssl.wolfcrypt.FeatureDetect.RsaPssEnabled()) {
             /* Skip if RSA-PSS not enabled at JCE or native level */
+            return;
+        }
+
+        byte[] data = "PSS parameter test".getBytes();
+
+        /* RFC 4055 style parameters, MGF1 inner digest and salt length
+         * both differ from the message digest */
+        PSSParameterSpec spec = new PSSParameterSpec(
+            "SHA-256", "MGF1", MGF1ParameterSpec.SHA1, 20, 1);
+
+        Signature signer = Signature.getInstance("RSASSA-PSS", "wolfJCE");
+        signer.setParameter(spec);
+
+        /* Parameters must survive the internal digest initialization */
+        AlgorithmParameters algParams = signer.getParameters();
+        assertNotNull(algParams);
+        PSSParameterSpec effective =
+            algParams.getParameterSpec(PSSParameterSpec.class);
+
+        assertEquals("Message digest should be preserved",
+            "SHA-256", effective.getDigestAlgorithm());
+        assertEquals("Salt length should be preserved",
+            20, effective.getSaltLength());
+        assertTrue("MGF parameters should be MGF1ParameterSpec",
+            effective.getMGFParameters() instanceof MGF1ParameterSpec);
+        assertEquals("MGF1 inner digest should be preserved", "SHA-1",
+            ((MGF1ParameterSpec)effective.getMGFParameters())
+                .getDigestAlgorithm());
+
+        signer.initSign(rsaPair.getPrivate());
+        signer.update(data);
+        byte[] signature = signer.sign();
+
+        Signature verifier = Signature.getInstance("RSASSA-PSS", "wolfJCE");
+        verifier.setParameter(spec);
+        verifier.initVerify(rsaPair.getPublic());
+        verifier.update(data);
+        assertTrue("wolfJCE should verify its own PSS signature",
+            verifier.verify(signature));
+
+        /* Signature must also verify under another provider using the same
+         * parameters, proving the requested values were actually used */
+        try {
+            Signature interop =
+                Signature.getInstance("RSASSA-PSS", "SunRsaSign");
+            interop.setParameter(spec);
+            interop.initVerify(rsaPair.getPublic());
+            interop.update(data);
+            assertTrue("SunRsaSign should verify with requested params",
+                interop.verify(signature));
+
+        } catch (NoSuchProviderException | NoSuchAlgorithmException e) {
+            /* SunRsaSign RSASSA-PSS not available, skip interop check */
+        }
+    }
+
+    @Test
+    public void testRsaPssRejectsNonMgf1ParameterSpec()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               SignatureException, InvalidKeyException {
+
+        if (!enabledAlgos.contains("RSASSA-PSS") ||
+            !com.wolfssl.wolfcrypt.FeatureDetect.RsaPssEnabled()) {
+            /* Skip if RSA-PSS not enabled at JCE or native level */
+            return;
+        }
+
+        Signature signer = Signature.getInstance("RSASSA-PSS", "wolfJCE");
+
+        try {
+            signer.setParameter(new PSSParameterSpec("SHA-256", "MGF1",
+                new ECGenParameterSpec("secp256r1"), 32, 1));
+            fail("Should reject MGF parameters that are not MGF1ParameterSpec");
+
+        } catch (InvalidAlgorithmParameterException e) {
+            /* expected */
+        }
+    }
+
+    @Test
+    public void testRsaPssRejectsUnsupportedMgf1Digest()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               SignatureException, InvalidKeyException {
+
+        if (!enabledAlgos.contains("RSASSA-PSS") ||
+            !com.wolfssl.wolfcrypt.FeatureDetect.RsaPssEnabled()) {
+            /* Skip if RSA-PSS not enabled at JCE or native level */
+            return;
+        }
+
+        Signature signer = Signature.getInstance("RSASSA-PSS", "wolfJCE");
+
+        try {
+            signer.setParameter(new PSSParameterSpec(
+                "SHA-256", "MGF1", new MGF1ParameterSpec("MD5"), 32, 1));
+            fail("Should reject unsupported MGF1 inner digest");
+
+        } catch (InvalidAlgorithmParameterException e) {
+            /* expected */
+        }
+    }
+
+    @Test
+    public void testRsaPssSignNativeErrorThrowsSignatureException()
+        throws Exception {
+
+        if (!enabledAlgos.contains("RSASSA-PSS") ||
+            !com.wolfssl.wolfcrypt.FeatureDetect.RsaPssEnabled()) {
+            /* Skip if RSA-PSS not enabled at JCE or native level */
+            return;
+        }
+
+        byte[] toSignBuf = "Everyone gets Friday off.".getBytes();
+
+        KeyPair pair = rsaPair;
+        assertNotNull(pair);
+
+        /* Salt as long as the modulus, native sign rejects on all builds */
+        int saltLen =
+            ((RSAKey)pair.getPrivate()).getModulus().bitLength() / 8;
+
+        Signature signer = Signature.getInstance("RSASSA-PSS", "wolfJCE");
+        signer.setParameter(new PSSParameterSpec("SHA-256", "MGF1",
+            MGF1ParameterSpec.SHA256, saltLen, 1));
+        signer.initSign(pair.getPrivate());
+        signer.update(toSignBuf, 0, toSignBuf.length);
+
+        try {
+            signer.sign();
+            fail("Should throw SignatureException on native sign error");
+
+        } catch (SignatureException e) {
+            assertTrue("Native error should be preserved as cause",
+                e.getCause() instanceof WolfCryptException);
+        }
+    }
+
+    @Test
+    public void testRsaPssMultipleUpdates()
+        throws Exception {
+
+        if (!enabledAlgos.contains("RSASSA-PSS") ||
+            !com.wolfssl.wolfcrypt.FeatureDetect.RsaPssEnabled()) {
+            /* Skip if RSA-PSS not enabled at JCE or native level */
+            return;
+        }
+
+        /* Uses the maximum salt length for each digest */
+        if (!FeatureDetect.RsaPssLongSaltEnabled()) {
+            System.out.println(
+                "\tSkipping, long PSS salts not supported by native wolfSSL");
             return;
         }
 
@@ -2210,6 +2370,55 @@ public class WolfCryptSignatureTest {
 
             assertFalse("Bad signature should not verify for " + digestAlg,
                 shouldNotVerify);
+        }
+    }
+
+    @Test
+    public void testRsaVerifyRejectsWrongLengthSignature()
+        throws Exception {
+
+        byte[] data = "Everyone gets Friday off.".getBytes();
+        String[] algs = { "SHA256withRSA", "RSASSA-PSS" };
+
+        for (String alg : algs) {
+            if (!enabledAlgos.contains(alg) || (alg.equals("RSASSA-PSS") &&
+                !FeatureDetect.RsaPssEnabled())) {
+                continue;
+            }
+
+            KeyPair pair = rsaPair;
+            assertNotNull(pair);
+
+            Signature sig = Signature.getInstance(alg, "wolfJCE");
+            if (alg.equals("RSASSA-PSS")) {
+                sig.setParameter(new PSSParameterSpec("SHA-256", "MGF1",
+                    MGF1ParameterSpec.SHA256, 32, 1));
+            }
+            sig.initSign(pair.getPrivate());
+            sig.update(data);
+            byte[] good = sig.sign();
+
+            /* Extra leading zero, and first byte dropped */
+            byte[] longer = new byte[good.length + 1];
+            System.arraycopy(good, 0, longer, 1, good.length);
+            byte[] shorter = Arrays.copyOfRange(good, 1, good.length);
+
+            sig.initVerify(pair.getPublic());
+            for (byte[] bad : new byte[][] { longer, shorter }) {
+                sig.update(data);
+                try {
+                    sig.verify(bad);
+                    fail(alg + " should reject sig length " + bad.length);
+
+                } catch (SignatureException e) {
+                    /* expected */
+                }
+            }
+
+            /* Failed verify resets state, correct sig still verifies */
+            sig.update(data);
+            assertTrue(alg + " verify after bad length failed",
+                sig.verify(good));
         }
     }
 
@@ -2365,6 +2574,189 @@ public class WolfCryptSignatureTest {
             boolean verified = verifier.verify(signature);
             assertTrue("Signature verification should succeed for " + algo +
                 " after setParameter(ECParameterSpec)", verified);
+        }
+    }
+
+    /* WolfCryptSignature rejects RSAPrivateKey instances that do not also
+     * implement RSAPrivateCrtKey. These tests:
+     *   (a) document that restriction by asserting the error type and that
+     *       the message identifies CRT parameters as the cause,
+     *   (b) verify that a key produced by wolfJCE KeyPairGenerator is accepted
+     *       by wolfJCE Signature, even when a foreign Provider sits above
+     *       wolfJCE in the Provider list.
+     */
+
+    /* SHA256withRSA Signature.initSign() should accept a non-CRT-typed
+     * RSAPrivateKey when its getEncoded() returns a valid PKCS#8 that still
+     * contains all CRT components (mimics opaque keys returned by some
+     * Providers where the Java type does not advertise CRT support but the
+     * encoding does carry CRT. */
+    @Test
+    public void testEngineInitSignAcceptsNonCrtTypedKeyWithCrtEncoding()
+        throws Exception {
+
+        Assume.assumeTrue("RSA min size > 2048", Rsa.RSA_MIN_SIZE <= 2048);
+
+        /* Generate a real wolfJCE RSA CRT key, then wrap it as a plain
+         * RSAPrivateKey that hides the CRT interface but exposes the full
+         * PKCS#8 encoding from getEncoded(). */
+        KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA", "wolfJCE");
+        kpg.initialize(new RSAKeyGenParameterSpec(2048,
+            BigInteger.valueOf(Rsa.getDefaultRsaExponent())));
+        KeyPair kp = kpg.generateKeyPair();
+        final RSAPrivateKey realPriv = (RSAPrivateKey) kp.getPrivate();
+        final byte[] realEncoded = realPriv.getEncoded();
+
+        RSAPrivateKey nonCrtTypedWithCrtEncoding = new RSAPrivateKey() {
+            private static final long serialVersionUID = 1L;
+            @Override public BigInteger getModulus() {
+                return realPriv.getModulus();
+            }
+            @Override public BigInteger getPrivateExponent() {
+                return realPriv.getPrivateExponent();
+            }
+            @Override public String getAlgorithm() { return "RSA"; }
+            @Override public String getFormat() { return "PKCS#8"; }
+            @Override public byte[] getEncoded() {
+                return realEncoded.clone();
+            }
+        };
+
+        Signature signer = Signature.getInstance("SHA256withRSA", "wolfJCE");
+        signer.initSign(nonCrtTypedWithCrtEncoding);
+        signer.update("non-crt-type-crt-encoding".getBytes());
+        byte[] sig = signer.sign();
+        assertNotNull(sig);
+
+        Signature verifier =
+            Signature.getInstance("SHA256withRSA", "wolfJCE");
+        verifier.initVerify(kp.getPublic());
+        verifier.update("non-crt-type-crt-encoding".getBytes());
+        assertTrue(verifier.verify(sig));
+    }
+
+    /* SHA256withRSA Signature.initSign() should throw InvalidKeyException with
+     * a CRT-specific message when the encoded form fails native decode and
+     * the Java type is not RSAPrivateCrtKey. */
+    @Test
+    public void testEngineInitSignRejectsNonCrtKeyWithBadEncoding()
+        throws Exception {
+
+        Assume.assumeTrue("RSA min size > 2048", Rsa.RSA_MIN_SIZE <= 2048);
+
+        KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA", "wolfJCE");
+        kpg.initialize(new RSAKeyGenParameterSpec(2048,
+            BigInteger.valueOf(Rsa.getDefaultRsaExponent())));
+        KeyPair kp = kpg.generateKeyPair();
+        final RSAPrivateKey realPriv = (RSAPrivateKey) kp.getPrivate();
+
+        /* Encoding is undecodable garbage, native wc_RsaPrivateKeyDecode()
+         * will fail. Java type is non-CRT, so the catch path should
+         * produce the CRT-specific error message. */
+        final byte[] badEncoded = new byte[] {
+            0x30, 0x10, 0x02, 0x01, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+        RSAPrivateKey nonCrtPriv = new RSAPrivateKey() {
+            private static final long serialVersionUID = 1L;
+            @Override public BigInteger getModulus() {
+                return realPriv.getModulus();
+            }
+            @Override public BigInteger getPrivateExponent() {
+                return realPriv.getPrivateExponent();
+            }
+            @Override public String getAlgorithm() { return "RSA"; }
+            @Override public String getFormat() { return "PKCS#8"; }
+            @Override public byte[] getEncoded() {
+                return badEncoded.clone();
+            }
+        };
+
+        Signature signer = Signature.getInstance("SHA256withRSA", "wolfJCE");
+        try {
+            signer.initSign(nonCrtPriv);
+            fail("Expected InvalidKeyException for undecodable encoding");
+
+        } catch (InvalidKeyException e) {
+            String msg = e.getMessage() == null ? "" : e.getMessage();
+            assertTrue("Error must mention CRT parameters, got: " + msg,
+                msg.contains("CRT"));
+        }
+    }
+
+    /* SHA256withRSA Signature.initSign() should throw InvalidKeyException
+     * referencing the encoding for a key that returns null from getEncoded() */
+    @Test
+    public void testEngineInitSignRejectsKeyWithNullEncoding()
+        throws Exception {
+
+        Assume.assumeTrue("RSA min size > 2048", Rsa.RSA_MIN_SIZE <= 2048);
+
+        KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA", "wolfJCE");
+        kpg.initialize(new RSAKeyGenParameterSpec(2048,
+            BigInteger.valueOf(Rsa.getDefaultRsaExponent())));
+        KeyPair kp = kpg.generateKeyPair();
+        final RSAPrivateKey realPriv = (RSAPrivateKey) kp.getPrivate();
+        RSAPrivateKey opaquePriv = new RSAPrivateKey() {
+            private static final long serialVersionUID = 1L;
+            @Override public BigInteger getModulus() {
+                return realPriv.getModulus();
+            }
+            @Override public BigInteger getPrivateExponent() {
+                return realPriv.getPrivateExponent();
+            }
+            @Override public String getAlgorithm() { return "RSA"; }
+            @Override public String getFormat() { return null; }
+            @Override public byte[] getEncoded() { return null; }
+        };
+
+        Signature signer = Signature.getInstance("SHA256withRSA", "wolfJCE");
+        try {
+            signer.initSign(opaquePriv);
+            fail("Expected InvalidKeyException for null encoding");
+
+        } catch (InvalidKeyException e) {
+            String msg = e.getMessage() == null ? "" : e.getMessage();
+            assertTrue("Error should reference encoding, got: " + msg,
+                msg.contains("encoding"));
+        }
+    }
+
+    /* SHA256withRSA Signature.initSign() should accept the PrivateKey
+     * returned by wolfJCE RSA KeyPairGenerator and produce a verifiable
+     * signature, even with a degraded RSA KeyFactory installed at higher
+     * priority than wolfJCE. */
+    @Test
+    public void testEngineInitSignAcceptsKpgKeyWhenMockRsaIsHighest()
+        throws Exception {
+
+        Assume.assumeTrue("RSA min size > 2048", Rsa.RSA_MIN_SIZE <= 2048);
+
+        Closeable scope = MockNonCrtProvider.install();
+        try {
+            KeyPairGenerator kpg =
+                KeyPairGenerator.getInstance("RSA", "wolfJCE");
+            kpg.initialize(new RSAKeyGenParameterSpec(2048,
+                BigInteger.valueOf(Rsa.getDefaultRsaExponent())));
+            KeyPair kp = kpg.generateKeyPair();
+
+            /* Signature.initSign() must not throw "RSA private key must
+             * include CRT parameters" for a key produced by wolfJCE
+             * KeyPairGenerator, regardless of what other Providers are
+             * registered above wolfJCE. */
+            Signature signer =
+                Signature.getInstance("SHA256withRSA", "wolfJCE");
+            signer.initSign(kp.getPrivate());
+            signer.update("kpg-to-signature".getBytes());
+            byte[] sig = signer.sign();
+            assertNotNull(sig);
+
+            Signature verifier =
+                Signature.getInstance("SHA256withRSA", "wolfJCE");
+            verifier.initVerify(kp.getPublic());
+            verifier.update("kpg-to-signature".getBytes());
+            assertTrue(verifier.verify(sig));
+        } finally {
+            scope.close();
         }
     }
 }

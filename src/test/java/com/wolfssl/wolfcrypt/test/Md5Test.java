@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -30,6 +30,7 @@ import java.util.Iterator;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.LinkedBlockingQueue;
 import javax.crypto.ShortBufferException;
 
@@ -72,6 +73,54 @@ public class Md5Test {
     @Test
     public void constructorShouldNotInitializeNativeStruct() {
         assertEquals(NativeStruct.NULL, new Md5().getNativeStruct());
+    }
+
+    /* Exposes protected native_final() to test its position validation */
+    private static class ExposedMd5 extends Md5 {
+        public void finalAt(ByteBuffer hash, int position) {
+            native_final(hash, position);
+        }
+    }
+
+    @Test
+    public void finalWithInvalidPositionShouldThrow() {
+        ExposedMd5 md5 = new ExposedMd5();
+        ByteBuffer hash = ByteBuffer.allocateDirect(Md5.DIGEST_SIZE);
+
+        /* initialize digest state */
+        md5.update(new byte[4]);
+
+        try {
+            md5.finalAt(hash, -1);
+            fail("native_final() should have thrown for negative position");
+        } catch (WolfCryptException e) {
+            /* expected */
+        }
+
+        try {
+            md5.finalAt(hash, 1);
+            fail("native_final() should have thrown for position leaving " +
+                "less than DIGEST_SIZE bytes");
+        } catch (WolfCryptException e) {
+            /* expected */
+        }
+    }
+
+    @Test
+    public void updateWithWrappedOffsetAndLenShouldThrow() {
+        Md5 md5 = new Md5();
+        byte[] data = new byte[8];
+
+        /* offset + len wraps int arithmetic, update must reject it */
+        try {
+            md5.update(data, 1, Integer.MAX_VALUE);
+            fail("update() should have thrown for wrapped offset + len");
+        } catch (IllegalStateException e) {
+            /* init failure is not the bounds rejection */
+            throw e;
+        } catch (RuntimeException e) {
+            /* expected */
+        }
     }
 
     @Test
@@ -195,6 +244,38 @@ public class Md5Test {
     }
 
     @Test
+    public void initResetsObjectMidStream() {
+
+        Md5 md5 = new Md5();
+        byte[] data  = new byte[] { 0x00, 0x01, 0x02, 0x03, 0x04 };
+        byte[] data2 = new byte[] { 0x05, 0x06, 0x07, 0x08, 0x09 };
+        byte[] expected = Util.h2b("D05374DC381D9B52806446A71C8E79B1");
+
+        md5.update(data2);
+        md5.init();
+        md5.update(data);
+        assertArrayEquals(expected, md5.digest());
+
+        md5.releaseNativeStruct();
+    }
+
+    @Test
+    public void reuseObjectAfterRelease() {
+
+        Md5 md5 = new Md5();
+        byte[] data = new byte[] { 0x00, 0x01, 0x02, 0x03, 0x04 };
+        byte[] expected = Util.h2b("D05374DC381D9B52806446A71C8E79B1");
+
+        md5.update(data);
+        assertArrayEquals(expected, md5.digest());
+        md5.releaseNativeStruct();
+
+        md5.update(data);
+        assertArrayEquals(expected, md5.digest());
+        md5.releaseNativeStruct();
+    }
+
+    @Test
     public void copyObject() {
 
         Md5 md5 = null;
@@ -255,7 +336,9 @@ public class Md5Test {
         }
 
         /* wait for all threads to complete */
-        latch.await();
+        assertTrue("timed out waiting for threads to finish",
+            latch.await(120, TimeUnit.SECONDS));
+        service.shutdown();
 
         /* compare all digests, all should be the same across threads */
         Iterator<byte[]> listIterator = results.iterator();

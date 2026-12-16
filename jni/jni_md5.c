@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -163,8 +163,8 @@ Java_com_wolfssl_wolfcrypt_Md5_native_1update_1internal__Ljava_nio_ByteBuffer_2I
 
     LogStr("wc_Md5Update(md5=%p, data, len)\n", md5);
     if (ret == 0) {
-        LogStr("data[%u]: [%p]\n", (word32)len, data);
-        LogHex(data, 0, len);
+        LogStr("data[%u]: [%p]\n", (word32)len, data + position);
+        LogHex(data, position, len);
     }
 #else
     throwNotCompiledInException(env);
@@ -190,8 +190,8 @@ Java_com_wolfssl_wolfcrypt_Md5_native_1update_1internal___3BII(
     data   = getByteArray(env, data_buffer);
     dataSz = getByteArrayLength(env, data_buffer);
 
-    if (md5 == NULL || data == NULL ||
-        ((word32)(offset + len) > dataSz)) {
+    if (md5 == NULL || data == NULL || offset < 0 || len < 0 ||
+        (((jlong)offset + (jlong)len) > (jlong)dataSz)) {
         ret = BAD_FUNC_ARG;
     } else {
         ret = wc_Md5Update(md5, data + offset, len);
@@ -221,6 +221,7 @@ Java_com_wolfssl_wolfcrypt_Md5_native_1final_1internal__Ljava_nio_ByteBuffer_2I(
     int ret = 0;
     Md5*  md5  = NULL;
     byte* hash = NULL;
+    jlong hashSz = 0;
 
     md5 = (Md5*) getNativeStruct(env, this);
     if ((*env)->ExceptionOccurred(env)) {
@@ -229,8 +230,10 @@ Java_com_wolfssl_wolfcrypt_Md5_native_1final_1internal__Ljava_nio_ByteBuffer_2I(
     }
 
     hash = getDirectBufferAddress(env, hash_buffer);
+    hashSz = (*env)->GetDirectBufferCapacity(env, hash_buffer);
 
-    if (!md5 || !hash) {
+    if (!md5 || !hash || (position < 0) ||
+        ((jlong)position + MD5_DIGEST_SIZE) > hashSz) {
         throwWolfCryptExceptionFromError(env, BAD_FUNC_ARG);
     } else {
         ret = wc_Md5Final(md5, hash + position);
@@ -240,8 +243,10 @@ Java_com_wolfssl_wolfcrypt_Md5_native_1final_1internal__Ljava_nio_ByteBuffer_2I(
     }
 
     LogStr("wc_Md5Final(md5=%p, hash)\n", md5);
-    LogStr("hash[%u]: [%p]\n", (word32)MD5_DIGEST_SIZE, hash);
-    LogHex(hash, 0, MD5_DIGEST_SIZE);
+    if (hash != NULL) {
+        LogStr("hash[%u]: [%p]\n", (word32)MD5_DIGEST_SIZE, hash + position);
+        LogHex(hash, position, MD5_DIGEST_SIZE);
+    }
 #else
     throwNotCompiledInException(env);
 #endif
@@ -264,20 +269,52 @@ Java_com_wolfssl_wolfcrypt_Md5_native_1final_1internal___3B(
 
     hash = getByteArray(env, hash_buffer);
 
-    if (!md5 || !hash) {
-        throwWolfCryptExceptionFromError(env, BAD_FUNC_ARG);
-    } else {
+    if (md5 == NULL || hash == NULL ||
+        getByteArrayLength(env, hash_buffer) < MD5_DIGEST_SIZE) {
+        ret = BAD_FUNC_ARG;
+    }
+    else {
         ret = wc_Md5Final(md5, hash);
-        if (ret != 0) {
-            throwWolfCryptExceptionFromError(env, ret);
-        }
     }
 
-    LogStr("wc_Md5Final(md5=%p, hash)\n", md5);
-    LogStr("hash[%u]: [%p]\n", (word32)MD5_DIGEST_SIZE, hash);
-    LogHex(hash, 0, MD5_DIGEST_SIZE);
+    if (ret != 0) {
+        throwWolfCryptExceptionFromError(env, ret);
+    }
 
-    releaseByteArray(env, hash_buffer, hash, 0);
+    LogStr("wc_Md5Final(md5=%p, hash) = %d\n", md5, ret);
+    if (ret == 0) {
+        LogStr("hash[%u]: [%p]\n", (word32)MD5_DIGEST_SIZE, hash);
+        LogHex(hash, 0, MD5_DIGEST_SIZE);
+    }
+
+    releaseByteArray(env, hash_buffer, hash, ret);
+#else
+    throwNotCompiledInException(env);
+#endif
+}
+
+JNIEXPORT void JNICALL
+Java_com_wolfssl_wolfcrypt_Md5_native_1free_1internal(
+    JNIEnv* env, jobject this)
+{
+#ifndef NO_MD5
+    Md5* md5 = (Md5*) getNativeStruct(env, this);
+    if ((*env)->ExceptionOccurred(env)) {
+        /* getNativeStruct may throw exception, prevent throwing another */
+        return;
+    }
+
+    if (md5 != NULL) {
+        wc_Md5Free(md5);
+    #if (LIBWOLFSSL_VERSION_HEX >= 0x05008004) && \
+        !defined(WOLFSSL_NO_FORCE_ZERO)
+        wc_ForceZero(md5, sizeof(Md5));
+    #else
+        XMEMSET(md5, 0, sizeof(Md5));
+    #endif
+    }
+
+    LogStr("wc_Md5Free(md5=%p)\n", md5);
 #else
     throwNotCompiledInException(env);
 #endif

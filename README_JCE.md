@@ -34,8 +34,10 @@ file for JCE provider customization:
 
 | Security Property | Default | To Enable | Description |
 | --- | --- | --- | --- |
-| wolfjce.wks.iterationCount | 210,000 | Numeric | PBKDF2 iteration count (10,000 minimum) |
+| wolfjce.wks.iterationCount | 210,000 | Numeric | PBKDF2 iteration count (10,000 minimum, 10,000,000 maximum) |
+| wolfjce.wks.maxIterations | 10,000,000 | Integer | Max PBKDF2 iteration count accepted when loading WKS |
 | wolfjce.wks.maxCertChainLength | 100 | Integer | Max cert chain length |
+| wolfjce.wks.maxEntrySize | 10485760 | Integer | Max encoded entry size in bytes when loading WKS (10 MB default) |
 | wolfjce.keystore.kekCacheEnabled | false | true | Enable KEK caching in WKS KeyStore for performance |
 | wolfjce.keystore.kekCacheTtlSec | 300 | Integer | KEK cache TTL in seconds (1 second minimum) |
 | wolfjce.mapJKStoWKS | UNSET | true | Register fake JKS KeyStore service mapped to WKS |
@@ -143,6 +145,10 @@ The JCE provider currently supports the following algorithms:
         SHA3-256
         SHA3-384
         SHA3-512
+        SHAKE128-256 (aliased also as: SHAKE128)
+            id-shake128 OID: 2.16.840.1.101.3.4.2.11
+        SHAKE256-512 (aliased also as: SHAKE256)
+            id-shake256 OID: 2.16.840.1.101.3.4.2.12
 
     SecureRandom Class
         DEFAULT (maps to HashDRBG)
@@ -154,6 +160,8 @@ The JCE provider currently supports the following algorithms:
             OIDs: 2.16.840.1.101.3.4.1.2, 2.16.840.1.101.3.4.1.22, 2.16.840.1.101.3.4.1.42
         AES/CBC/PKCS5Padding
         AES/CTS/NoPadding
+        AES/XTS/NoPadding
+            Aliases: AES_128/XTS/NoPadding, AES_256/XTS/NoPadding
         AES/CCM/NoPadding
         AES/CTR/NoPadding
         AES/ECB/NoPadding
@@ -164,9 +172,30 @@ The JCE provider currently supports the following algorithms:
         AES/OFB/NoPadding
             Aliases: AES_128/OFB/NoPadding, AES_192/OFB/NoPadding, AES_256/OFB/NoPadding
             OIDs: 2.16.840.1.101.3.4.1.3, 2.16.840.1.101.3.4.1.23, 2.16.840.1.101.3.4.1.43
+        AES/CFB/NoPadding
+            Aliases: AES/CFB128/NoPadding, AES_128/CFB/NoPadding, AES_192/CFB/NoPadding, AES_256/CFB/NoPadding
+            OIDs: 2.16.840.1.101.3.4.1.4, 2.16.840.1.101.3.4.1.24, 2.16.840.1.101.3.4.1.44
+        AES/CFB8/NoPadding
+        AES/CFB1/NoPadding
+        AESWrap
+            Aliases: AES/KW/NoPadding, AESKW
+        AESWrap_128
+            Alias: AES_128/KW/NoPadding
+            OID: 2.16.840.1.101.3.4.1.5
+        AESWrap_192
+            Alias: AES_192/KW/NoPadding
+            OID: 2.16.840.1.101.3.4.1.25
+        AESWrap_256
+            Alias: AES_256/KW/NoPadding
+            OID: 2.16.840.1.101.3.4.1.45
+        AES/KW/PKCS5Padding
+        AES_128/KW/PKCS5Padding
+        AES_192/KW/PKCS5Padding
+        AES_256/KW/PKCS5Padding
         DESede/CBC/NoPadding
         RSA
         RSA/ECB/PKCS1Padding
+        RSA/ECB/NoPadding
         RSA/ECB/OAEPWithSHA-256AndMGF1Padding
             Alias: RSA/ECB/OAEPWithSHA256AndMGF1Padding
         RSA/ECB/OAEPWithSHA-1AndMGF1Padding
@@ -222,6 +251,74 @@ The JCE provider currently supports the following algorithms:
         SHA3-256withECDSAinP1363Format
         SHA3-384withECDSAinP1363Format
         SHA3-512withECDSAinP1363Format
+        EdDSA (any Ed25519/Ed448 key, curve taken from the key)
+        Ed25519
+            OID: 1.3.101.112
+        Ed448
+            OID: 1.3.101.113
+        ML-DSA (any ML-DSA-44/65/87 key)
+        ML-DSA-44
+            OID: 2.16.840.1.101.3.4.3.17
+        ML-DSA-65
+            OID: 2.16.840.1.101.3.4.3.18
+        ML-DSA-87
+            OID: 2.16.840.1.101.3.4.3.19
+        XMSS (verify-only)
+            OID: 1.3.6.1.5.5.7.6.34
+        XMSSMT (verify-only)
+            OID: 1.3.6.1.5.5.7.6.35
+        LMS (also registered as HSS/LMS)
+            OID: 1.2.840.113549.1.9.16.3.17
+        SLH-DSA (any SLH-DSA parameter set key)
+        SLH-DSA-SHA2-128s
+            OID: 2.16.840.1.101.3.4.3.20
+        SLH-DSA-SHA2-128f
+            OID: 2.16.840.1.101.3.4.3.21
+        SLH-DSA-SHA2-192s
+            OID: 2.16.840.1.101.3.4.3.22
+        SLH-DSA-SHA2-192f
+            OID: 2.16.840.1.101.3.4.3.23
+        SLH-DSA-SHA2-256s
+            OID: 2.16.840.1.101.3.4.3.24
+        SLH-DSA-SHA2-256f
+            OID: 2.16.840.1.101.3.4.3.25
+        SLH-DSA-SHAKE-128s
+            OID: 2.16.840.1.101.3.4.3.26
+        SLH-DSA-SHAKE-128f
+            OID: 2.16.840.1.101.3.4.3.27
+        SLH-DSA-SHAKE-192s
+            OID: 2.16.840.1.101.3.4.3.28
+        SLH-DSA-SHAKE-192f
+            OID: 2.16.840.1.101.3.4.3.29
+        SLH-DSA-SHAKE-256s
+            OID: 2.16.840.1.101.3.4.3.30
+        SLH-DSA-SHAKE-256f
+            OID: 2.16.840.1.101.3.4.3.31
+        HASH-SLH-DSA (pre-hash, any SLH-DSA parameter set key)
+        SLH-DSA-SHA2-128s-WITH-SHA256
+            OID: 2.16.840.1.101.3.4.3.35
+        SLH-DSA-SHA2-128f-WITH-SHA256
+            OID: 2.16.840.1.101.3.4.3.36
+        SLH-DSA-SHA2-192s-WITH-SHA512
+            OID: 2.16.840.1.101.3.4.3.37
+        SLH-DSA-SHA2-192f-WITH-SHA512
+            OID: 2.16.840.1.101.3.4.3.38
+        SLH-DSA-SHA2-256s-WITH-SHA512
+            OID: 2.16.840.1.101.3.4.3.39
+        SLH-DSA-SHA2-256f-WITH-SHA512
+            OID: 2.16.840.1.101.3.4.3.40
+        SLH-DSA-SHAKE-128s-WITH-SHAKE128
+            OID: 2.16.840.1.101.3.4.3.41
+        SLH-DSA-SHAKE-128f-WITH-SHAKE128
+            OID: 2.16.840.1.101.3.4.3.42
+        SLH-DSA-SHAKE-192s-WITH-SHAKE256
+            OID: 2.16.840.1.101.3.4.3.43
+        SLH-DSA-SHAKE-192f-WITH-SHAKE256
+            OID: 2.16.840.1.101.3.4.3.44
+        SLH-DSA-SHAKE-256s-WITH-SHAKE256
+            OID: 2.16.840.1.101.3.4.3.45
+        SLH-DSA-SHAKE-256f-WITH-SHAKE256
+            OID: 2.16.840.1.101.3.4.3.46
 
     KeyAgreement Class
         DiffieHellman
@@ -245,11 +342,68 @@ The JCE provider currently supports the following algorithms:
         RSASSA-PSS
         EC
         DH
+        EdDSA (defaults to Ed25519, curve overridable via init())
+        Ed25519 (alias OID: 1.3.101.112)
+        Ed448 (alias OID: 1.3.101.113)
+        ML-DSA (defaults to ML-DSA-65, level overridable via init())
+        ML-DSA-44 (alias OID: 2.16.840.1.101.3.4.3.17)
+        ML-DSA-65 (alias OID: 2.16.840.1.101.3.4.3.18)
+        ML-DSA-87 (alias OID: 2.16.840.1.101.3.4.3.19)
+        SLH-DSA (defaults to SLH-DSA-SHA2-128f, set overridable via init())
+        SLH-DSA-SHA2-128s (alias OID: 2.16.840.1.101.3.4.3.20)
+        SLH-DSA-SHA2-128f (alias OID: 2.16.840.1.101.3.4.3.21)
+        SLH-DSA-SHA2-192s (alias OID: 2.16.840.1.101.3.4.3.22)
+        SLH-DSA-SHA2-192f (alias OID: 2.16.840.1.101.3.4.3.23)
+        SLH-DSA-SHA2-256s (alias OID: 2.16.840.1.101.3.4.3.24)
+        SLH-DSA-SHA2-256f (alias OID: 2.16.840.1.101.3.4.3.25)
+        SLH-DSA-SHAKE-128s (alias OID: 2.16.840.1.101.3.4.3.26)
+        SLH-DSA-SHAKE-128f (alias OID: 2.16.840.1.101.3.4.3.27)
+        SLH-DSA-SHAKE-192s (alias OID: 2.16.840.1.101.3.4.3.28)
+        SLH-DSA-SHAKE-192f (alias OID: 2.16.840.1.101.3.4.3.29)
+        SLH-DSA-SHAKE-256s (alias OID: 2.16.840.1.101.3.4.3.30)
+        SLH-DSA-SHAKE-256f (alias OID: 2.16.840.1.101.3.4.3.31)
+        ML-KEM (defaults to ML-KEM-768, level overridable via init())
+        ML-KEM-512 (alias OID: 2.16.840.1.101.3.4.4.1)
+        ML-KEM-768 (alias OID: 2.16.840.1.101.3.4.4.2)
+        ML-KEM-1024 (alias OID: 2.16.840.1.101.3.4.4.3)
 
     KeyFactory
         RSA
-        EC
+        EC (alias: 1.2.840.10045.2.1)
         DH (aliases: DiffieHellman, 1.2.840.113549.1.3.1)
+        EdDSA (any Ed25519/Ed448 key)
+        Ed25519 (alias OID: 1.3.101.112)
+        Ed448 (alias OID: 1.3.101.113)
+        ML-DSA
+        ML-DSA-44 (alias OID: 2.16.840.1.101.3.4.3.17)
+        ML-DSA-65 (alias OID: 2.16.840.1.101.3.4.3.18)
+        ML-DSA-87 (alias OID: 2.16.840.1.101.3.4.3.19)
+        SLH-DSA
+        SLH-DSA-SHA2-128s (alias OID: 2.16.840.1.101.3.4.3.20)
+        SLH-DSA-SHA2-128f (alias OID: 2.16.840.1.101.3.4.3.21)
+        SLH-DSA-SHA2-192s (alias OID: 2.16.840.1.101.3.4.3.22)
+        SLH-DSA-SHA2-192f (alias OID: 2.16.840.1.101.3.4.3.23)
+        SLH-DSA-SHA2-256s (alias OID: 2.16.840.1.101.3.4.3.24)
+        SLH-DSA-SHA2-256f (alias OID: 2.16.840.1.101.3.4.3.25)
+        SLH-DSA-SHAKE-128s (alias OID: 2.16.840.1.101.3.4.3.26)
+        SLH-DSA-SHAKE-128f (alias OID: 2.16.840.1.101.3.4.3.27)
+        SLH-DSA-SHAKE-192s (alias OID: 2.16.840.1.101.3.4.3.28)
+        SLH-DSA-SHAKE-192f (alias OID: 2.16.840.1.101.3.4.3.29)
+        SLH-DSA-SHAKE-256s (alias OID: 2.16.840.1.101.3.4.3.30)
+        SLH-DSA-SHAKE-256f (alias OID: 2.16.840.1.101.3.4.3.31)
+        ML-KEM
+        ML-KEM-512 (alias OID: 2.16.840.1.101.3.4.4.1)
+        ML-KEM-768 (alias OID: 2.16.840.1.101.3.4.4.2)
+        ML-KEM-1024 (alias OID: 2.16.840.1.101.3.4.4.3)
+        XMSS (verify-only, alias OID: 1.3.6.1.5.5.7.6.34)
+        XMSSMT (verify-only, alias OID: 1.3.6.1.5.5.7.6.35)
+        LMS (also HSS/LMS, OID 1.2.840.113549.1.9.16.3.17)
+
+    KEM Class (javax.crypto.KEM, requires JDK 21 or later)
+        ML-KEM
+        ML-KEM-512 (alias OID: 2.16.840.1.101.3.4.4.1)
+        ML-KEM-768 (alias OID: 2.16.840.1.101.3.4.4.2)
+        ML-KEM-1024 (alias OID: 2.16.840.1.101.3.4.4.3)
 
     CertPathValidator Class
         PKIX (with PKIXRevocationChecker via getRevocationChecker())
@@ -279,6 +433,252 @@ The JCE provider currently supports the following algorithms:
 
     AlgorithmParameterGenerator
         DH
+
+### AES-GCM Notes
+
+`Cipher.init()` for `AES/GCM/NoPadding` encryption without an
+`AlgorithmParameterSpec` generates a 96-bit IV inside native wolfCrypt using
+the wolfCrypt DRBG. A `SecureRandom` passed to `init()` is not used for this
+IV. `Cipher.getIV()` and `Cipher.getParameters()` return the generated IV,
+which the decrypting side must be given as a `GCMParameterSpec`. Decrypt
+`init()` without parameters throws `InvalidKeyException`. Decrypt `init()` with
+`null` `AlgorithmParameterSpec` or `AlgorithmParameters` uses a random IV, so
+`doFinal()` fails with `AEADBadTagException`. This matches SunJCE, which we
+match on purpose to align with SunJCE behavior even though the
+`CipherSpi.engineInit()` Javadoc says decryption with `null` parameters should
+throw `InvalidAlgorithmParameterException`.
+
+With wolfCrypt FIPS, this internal IV generation is the approved AES-GCM
+encryption path (FIPS 140-3 IG C.H). An IV supplied through `GCMParameterSpec`
+is an external IV, which the wolfCrypt FIPS security policy only allows in the
+protocol cases IG C.H describes (such as TLS 1.2). Applications that need FIPS
+approved AES-GCM encryption should let the Cipher generate the IV.
+`getParameters()` returns `null` before `init()`, so
+`init(ENCRYPT_MODE, key, cipher.getParameters())` also uses the internal IV.
+
+### ML-KEM (FIPS 203) Notes
+
+wolfJCE supports ML-KEM (the Module-Lattice-Based Key Encapsulation Mechanism
+from FIPS 203, formerly Kyber). The native wolfSSL library must be built with
+ML-KEM support enabled (`./configure --enable-mlkem`).
+
+Services and JDK requirements:
+
+- `KeyPairGenerator`, `KeyFactory`, and key classes work on Java 8 and later.
+- The `KEM` service (`javax.crypto.KEM`) requires JDK 21 or later. On earlier
+  JDKs the KEM service is not registered. Key generation and key encoding are
+  still available.
+
+To select a parameter set:
+
+- Use the parameter-set-specific names directly (ie:
+  `KeyPairGenerator.getInstance("ML-KEM-768", "wolfJCE")`.
+- Or use the family name `"ML-KEM"` (defaults to ML-KEM-768) and initialize
+  with a parameter spec. On JDK 11+ use
+  `java.security.spec.NamedParameterSpec.ML_KEM_768`. On Java 8 use
+  `com.wolfssl.provider.jce.WolfPQCParameterSpec.ML_KEM_768`. As with the JDK
+  reference implementation, ML-KEM does not accept an integer key size via
+  `initialize(int)`.
+
+Generated keys report `getAlgorithm()` of `"ML-KEM"` (matching the JDK
+reference implementation) regardless of parameter set.
+
+Interoperability with the JDK reference implementation:
+
+- Public keys use X.509 SubjectPublicKeyInfo (`getFormat()` of `"X.509"`),
+  per RFC 9935 with the algorithm parameters absent and the raw encapsulation
+  key in the BIT STRING.
+- Private keys use PKCS#8 (`getFormat()` of `"PKCS#8"`). On input wolfJCE
+  accepts all three RFC 9935 CHOICE forms (`seed`, `expandedKey`, and `both`).
+  A `seed`-only key is expanded via ML-KEM key generation. On output, the form
+  is controlled by the same property the JDK reference implementation uses,
+  **`jdk.mlkem.pkcs8.encoding`** (`seed`, `expandedKey`, or `both`. A system
+  property overrides the `java.security` Security property of the same name).
+  wolfJCE defaults to **`expandedKey`** when the property is unset, since that
+  form is importable by the widest range of providers (including JDK 24, which
+  understands only `expandedKey`). Set the property to `seed` for the compact
+  form that newer JDKs output by default. Note: producing the `seed` or `both`
+  form requires a key generated by wolfJCE (which retains the seed). A key
+  imported in `expandedKey` form has no seed and is always created as
+  `expandedKey`.
+- ML-KEM OIDs (arc 2.16.840.1.101.3.4.4): ML-KEM-512 `.1`, ML-KEM-768 `.2`,
+  ML-KEM-1024 `.3`, registered as aliases for the `KeyPairGenerator`,
+  `KeyFactory`, and `KEM` services.
+
+See `examples/provider/MlKemExample.java` for a complete encapsulate /
+decapsulate and key encoding example.
+
+### AES-XTS Notes
+
+`AES/XTS/NoPadding` (IEEE 1619, NIST SP 800-38E) differs from the other AES
+modes in a few ways:
+
+- The `SecretKey` is two concatenated AES keys of equal size, the data key
+  followed by the tweak key: 32 bytes for AES-128-XTS or 64 bytes for
+  AES-256-XTS. The two halves must differ. The `AES_128/XTS/NoPadding` and
+  `AES_256/XTS/NoPadding` aliases follow that naming but do not enforce the
+  key size.
+- The 16 byte tweak is passed as the `IvParameterSpec`. Encryption generates
+  a random tweak when none is given, decryption requires one.
+- Each `doFinal()` completes one data unit of 16 to 16,777,216 bytes (2^20
+  AES blocks). Output length equals input length, a partial last block uses
+  ciphertext stealing and no padding. Input past the limit is rejected before
+  any of it is consumed, with `IllegalArgumentException` from `update()` or
+  `IllegalBlockSizeException` from `doFinal()`, and the Cipher must be
+  re-initialized.
+- `doFinal()` resets the Cipher to its initialized state, so a second data
+  unit without a new `init()` is encrypted under the same tweak. Give every
+  data unit its own tweak. For sector based use, the JNI level
+  `AesXts.updateSector()` takes the sector number directly.
+
+See `examples/provider/AesXtsExample.java` for a sector style example.
+
+### AES Key Wrap (RFC 3394) Notes
+
+wolfJCE provides AES Key Wrap (RFC 3394 / NIST SP 800-38F "KW") as a `Cipher`
+service when native wolfSSL is built with `--enable-aeskeywrap` (also pulled
+in by `--enable-all` and `--enable-pkcs7`, and on by default for FIPS v6/v7
+builds). `--enable-jni` alone does not enable it. When it is not compiled in,
+the services below are not registered.
+
+- `AESWrap`, registered aliases `AES/KW/NoPadding` and `AESKW`. The JDK 8
+  transformation forms `AESWrap/ECB/NoPadding` and `AESWrap/ECB/PKCS5Padding`
+  also resolve, through the JCE mode/padding fallback rather than as aliases.
+- `AESWrap_128`, `AESWrap_192`, `AESWrap_256` (aliases
+  `AES_128/KW/NoPadding`, ...) lock the KEK size and carry the NIST OIDs
+  `2.16.840.1.101.3.4.1.5`, `.25`, `.45`. A KEK of any other size is rejected
+  with `InvalidKeyException`.
+- `AES/KW/PKCS5Padding` (and `AES_128/192/256/KW/PKCS5Padding`), which
+  PKCS#5 pads the input to the 8-byte block size before wrapping. Use this to
+  wrap keys whose encodings are not a multiple of 8 bytes, such as X.509 public
+  keys and PKCS#8 private keys via `Cipher.PUBLIC_KEY` / `Cipher.PRIVATE_KEY`.
+  This matches SunJCE on JDK 21 and later. JDK 17 SunJCE pads
+  `AES/KW/PKCS5Padding` to 16-byte blocks instead, so PKCS#5-padded wrapped
+  keys do not interoperate with JDK 17.
+
+Usage details:
+
+- All four opmodes are supported: `WRAP_MODE`/`UNWRAP_MODE` for `wrap()`/
+  `unwrap()`, and `ENCRYPT_MODE`/`DECRYPT_MODE` for `doFinal()` over raw data
+  (`update()` buffers and returns `null`, all output comes from `doFinal()`).
+- Input to wrap must be at least 16 bytes and a multiple of 8 bytes, and
+  wrapped input to unwrap at least 24 bytes and a multiple of 8
+  (`IllegalBlockSizeException` otherwise). Wrapped output is 8 bytes longer
+  than the input. `getBlockSize()` returns 8 (the key wrap block size).
+- The 8-byte "IV" is the RFC 3394 integrity check value, not a nonce. With
+  no parameters the default `A6A6A6A6A6A6A6A6` is used and wolfJCE never
+  generates a random IV. An alternative value may be given as an 8-byte
+  `IvParameterSpec` (or an `AlgorithmParameters("AES")` holding one) and
+  must then be supplied to the unwrapping side as well. Like SunJCE, on
+  Java 17+ `getIV()` returns the default IV after `init()`, and
+  `getParameters()` returns it even before `init()`. On older Java versions,
+  where SunJCE accepts no AES Key Wrap parameters, both return `null` unless
+  an IV was set. `getParameters()` is an `AlgorithmParameters("AES")`
+  holding the 8-byte IV. That object can be passed to another
+  provider's `Cipher.init()` (which uses `getParameterSpec()`). Its DER
+  encoding, `04 08 <iv>`, is the same one SunJCE produces, but SunJCE's own
+  DER decoder only accepts 16-byte AES IVs, where wolfJCE decodes both.
+- `unwrap()` failures (bad length, wrong KEK, wrong IV, corrupted data, bad
+  padding) throw `InvalidKeyException`. In `DECRYPT_MODE`, an integrity check
+  failure throws `BadPaddingException` and a bad length throws
+  `IllegalBlockSizeException`.
+- Only RFC 3394 KW is available. AES Key Wrap with Padding (RFC 5649 KWP,
+  `AESWrapPad` / `AES/KWP/NoPadding`) is not implemented in native wolfSSL.
+
+See `examples/provider/AesKeyWrapExample.java` for a complete wrap / unwrap
+example.
+
+### EdDSA (Ed25519 / Ed448, RFC 8032) Notes
+
+wolfJCE supports Ed25519 and Ed448 signatures. Native wolfSSL must be built
+with `--enable-ed25519` and/or `--enable-ed448` (both are included in
+`--enable-all`). `--enable-ed448` pulls in SHAKE256 (SHA-3) automatically.
+Curves not compiled in are not registered in wolfJCE. The Android example
+project default configuration (`WOLFSSL_PKG_TYPE` "normal") enables neither
+curve. To use EdDSA there, add `HAVE_ED25519` and `HAVE_ED448` to its CMake
+defines and remove the `WOLFSSL_NO_SHAKE256` define, since Ed448 needs
+SHAKE256 (`WOLFSSL_SHA3` is already on).
+
+Service names `Ed25519` and `Ed448` are curve specific, `EdDSA` accepts a key
+of either curve (the `EdDSA` `KeyPairGenerator` defaults to Ed25519, or to
+Ed448 when Ed25519 is not compiled in). The OIDs `1.3.101.112` (Ed25519)
+and `1.3.101.113` (Ed448) are registered as aliases in both bare and `OID.`
+prefixed forms. `EDDSA` and `ED25519` also resolve since JCA lookups are case
+insensitive.
+
+Keys:
+
+- `getAlgorithm()` returns `"EdDSA"`. The curve is available from `getParams()`
+  as a `java.security.spec.NamedParameterSpec` on JDK 11+ (`null` on JDK 8-10)
+  and from `getCurveName()` on every JDK.
+- Public keys use X.509 SubjectPublicKeyInfo (`getFormat()` of `"X.509"`),
+  RFC 8410 with algorithm parameters absent and the raw RFC 8032 key in the
+  BIT STRING.
+- Private keys use PKCS#8 (`getFormat()` of `"PKCS#8"`). wolfJCE outputs the
+  v1 form (private key only, `OCTET STRING { OCTET STRING }`). For input,
+  wolfJCE supports both the v1 form and the RFC 5958 v2 form with an embedded
+  public key.
+- `KeyFactory` accepts `X509EncodedKeySpec` / `PKCS8EncodedKeySpec` on every
+  JDK and the JDK 15 `EdECPublicKeySpec` / `EdECPrivateKeySpec` on JDK 15+.
+  `translateKey()` re-creates keys from other providers from their encoding.
+- `KeyPairGenerator.initialize(int)` accepts 255 (Ed25519, as SunEC), 256
+  (Ed25519, as Bouncy Castle) and 448 (Ed448). `initialize(spec)` accepts a
+  `NamedParameterSpec` (JDK 11+) or an `ECGenParameterSpec` naming
+  `"Ed25519"` / `"Ed448"` (Java 8).
+- `KeyPairGenerator` services are registered only when native key generation
+  is compiled in. `NO_ED25519_MAKE_KEY` also removes Ed25519 signing and
+  private key import (both derive the public key natively), leaving public
+  key import and verify.
+- Public keys are validated on import by native wolfSSL. wolfSSL 5.9.2 and
+  later reject off-curve and small-order points.
+
+Signature variants (pure, context, pre-hash) follow the semantics of the JDK
+`java.security.spec.EdDSAParameterSpec` and are selected with
+`Signature.setParameter()`:
+
+- No parameters: pure Ed25519 / Ed448 (empty context).
+- `com.wolfssl.provider.jce.WolfCryptEdDSAParameterSpec(prehash, context)`
+  works on every JDK. A present context (even an empty one) selects Ed25519ctx
+  for Ed25519 and is passed to Ed448, `prehash = true` selects Ed25519ph /
+  Ed448ph. `WolfCryptContextParameterSpec` sets a context only and always
+  supplies one (empty when built with null), leaving `prehash` as previously
+  set, so with `prehash` off it selects Ed25519ctx rather than pure Ed25519.
+- On JDK 15+ the JDK `EdDSAParameterSpec` is accepted as well, and for every
+  combination the signatures are byte-identical to SunEC's (EdDSA signing is
+  deterministic).
+- `Signature.getParameters()` returns `null`.
+
+JDK 15+ multi-release overlay: SunEC (and Bouncy Castle on JDK 15+) only accept
+key objects that implement `java.security.interfaces.EdECPublicKey` /
+`EdECPrivateKey`. wolfJCE compiles for Java 8, so those interfaces are
+provided by an overlay in the `META-INF/versions/15` layer of the JAR (the JAR
+is marked `Multi-Release: true`). On JDK 15 and later every EdDSA key produced
+by the wolfJCE `KeyPairGenerator` and `KeyFactory` implements them and can be
+handed directly to `Signature.getInstance("Ed25519", "SunEC")`, while JDK 8-14
+and Android use the plain base classes. The overlay is built automatically by
+`ant` and `mvn` when the build JDK is 15 or later. On JDK 8-14, or for a key
+created through the public `WolfCryptEdDSAPublicKey` /
+`WolfCryptEdDSAPrivateKey` constructors, convert with
+`KeyFactory.getInstance("Ed25519", "SunEC").translateKey(key)` before handing
+it to a pinned SunEC signature. An unpinned `Signature.getInstance("Ed25519")`
+needs no conversion because the JCA skips a provider that rejects the key.
+Multi-release resolution is a feature of the JAR loader, so the overlay is
+applied only when wolfJCE is loaded from `wolfcrypt-jni.jar`. A class
+directory such as Maven's `target/classes` (used by `mvn test`) yields the
+base classes. Maven does not remove an overlay built earlier under
+`target/classes` once its profile is inactive, so run `mvn clean` when
+switching between JDK majors below and above 15. Java serialization always
+writes the base classes (`writeReplace`), so a stream produced on JDK 15+ reads
+back on JDK 8-14 and Android, and `readResolve` restores the overlay class on
+JDK 15+. Java serialization writes the raw private key unprotected, so prefer
+`getEncoded()` inside an encrypted container for key exchange. Code that
+reaches the `EdEC` methods by reflection must resolve them on the
+`java.security.interfaces` types, since the concrete overlay classes are not
+public.
+
+The WKS KeyStore stores Ed25519 and Ed448 private keys and certificates.
+See `examples/provider/EdDSAExample.java` for a complete example and
+`examples/provider/CryptoBenchmark.java` (`eddsa`) for benchmarks.
 
 ### SecureRandom.getInstanceStrong()
 
@@ -324,6 +724,10 @@ java.security file. User password is converted from char[] to byte[] using
 UTF-8, consistent with how SunJCE uses UTF-8 for PBKDF2 SecretKeyFactory.
 AES-CBC IV is randomly generated for each key storage operation
 
+Iteration counts above 10,000,000 are capped when writing, and a WKS file
+written by an earlier release with a higher count only loads after raising the
+wolfjce.wks.maxIterations Security property.
+
 This KeyStore uses a different format that is not directly compatible with
 existing formats (ex: JKS, PKCS12, etc). Other KeyStore types will need to be
 converted over to WKS KeyStore objects for FIPS compliant use with wolfCrypt
@@ -331,8 +735,11 @@ FIPS 140-2/3.
 
 #### Stored Object Compatibility
 
-The WKS KeyStore supports storage of PrivateKey, Certificate, and
-SecretKey objects.
+The WKS KeyStore supports storage of PrivateKey, Certificate, and SecretKey
+objects. PrivateKey storage includes RSA, ECC, ML-DSA (FIPS 204), and SLH-DSA
+(FIPS 205) keys. ML-DSA and SLH-DSA key support requires native wolfSSL to be
+built with the respective algorithm enabled (see the ML-DSA and SLH-DSA notes
+in [README.md](./README.md)).
 
 #### Converting Other KeyStore Formats to WKS
 
@@ -696,6 +1103,46 @@ This descrepancy should not be an issue, since `doFinal()` returns the
 actual number of bytes written to the output buffer, so applications can use
 that to know the true output size in the output buffer returned.
 
+#### RSA/ECB/NoPadding Input Range
+
+`RSA/ECB/NoPadding` is registered only when native wolfSSL defines
+`WC_RSA_NO_PADDING` or `WC_RSA_DIRECT`, which `--enable-jni` and `--enable-all`
+both do. It matches SunJCE for the raw RSA primitive: input is zero padded on
+the left to the modulus size, output is always the modulus size, a private key
+may encrypt and a public key may decrypt, input longer than the modulus fails
+with `IllegalBlockSizeException`, and input numerically at or above the modulus
+fails with `BadPaddingException`. One difference is that wolfJCE also rejects
+the values 0, 1 and n - 1 in both directions with `BadPaddingException("Message
+is out of range")`, where SunJCE returns the value itself. `wrap()` and
+`unwrap()` use the same primitive, so an unwrapped key is the whole modulus
+size block with its leading zeros, as with SunJCE.
+
+#### AES Key Wrap `DECRYPT_MODE` Integrity Failure Exception
+
+When an `AESWrap` / `AES/KW/NoPadding` Cipher in `DECRYPT_MODE` detects an
+integrity check failure, wolfJCE throws `BadPaddingException("Integrity check
+failed")`, consistent with its other authenticated modes and with Bouncy
+Castle. SunJCE (JDK 17+) throws `IllegalBlockSizeException` with the same
+message in this case. `UNWRAP_MODE` is unaffected: both providers throw
+`InvalidKeyException` for every `unwrap()` failure.
+
+#### Cipher `unwrap()` With a Null or Empty Algorithm Name
+
+`Cipher.unwrap()` on any wolfJCE Cipher throws `NoSuchAlgorithmException`
+when the wrapped key algorithm name is null or empty, before any unwrap is
+attempted. SunJCE lets the name reach `SecretKeySpec` or `KeyFactory` and
+throws `IllegalArgumentException` or `NullPointerException` instead.
+
+#### Cipher `getParameters()` Before `init()`
+
+Like SunJCE, `getParameters()` before `init()` returns a random IV for AES
+CBC, CTR, OFB, CTS, and CFB modes, and for DESede CBC when another provider
+registers DESede `AlgorithmParameters` (wolfJCE does not). The IV is not
+stored by the Cipher. For AES-GCM, wolfJCE returns `null` where SunJCE returns
+a random IV, so `init(ENCRYPT_MODE, key, cipher.getParameters())` keeps the
+internal (FIPS approved) IV path. See AES-GCM Notes. AES Key Wrap is described
+in AES Key Wrap (RFC 3394) Notes.
+
 #### PKIXRevocationChecker `PREFER_CRLS` Check Order
 
 When using `PKIXRevocationChecker` with the `PREFER_CRLS` option and fallback
@@ -717,6 +1164,10 @@ order differs. In practice, if either method determines the certificate is
 revoked, validation will fail. The difference only affects behavior when one
 method succeeds and the other would have failed (e.g., OCSP unreachable but
 CRL available).
+
+A `PKIXRevocationChecker` added with `addCertPathChecker()` applies
+irregardless of if `setRevocationEnabled()` is set, so `PREFER_CRLS` with CRLs
+in the `CertStore` list performs CRL checking even when revocation is disabled.
 
 #### Indirect CRL Not Supported
 

@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -24,6 +24,7 @@ package com.wolfssl.wolfcrypt.test.fips;
 import static org.junit.Assert.*;
 
 import java.nio.ByteBuffer;
+import java.util.Arrays;
 
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -34,6 +35,7 @@ import org.junit.runner.Description;
 
 import com.wolfssl.wolfcrypt.Rng;
 import com.wolfssl.wolfcrypt.WolfCrypt;
+import com.wolfssl.wolfcrypt.WolfCryptError;
 import com.wolfssl.wolfcrypt.Fips;
 
 import com.wolfssl.wolfcrypt.test.Util;
@@ -57,6 +59,65 @@ public class RngFipsTest extends FipsTest {
         Rng rng = new Rng();
 
         assertEquals(WolfCrypt.SUCCESS, Fips.InitRng_fips(rng));
+        assertEquals(WolfCrypt.SUCCESS, Fips.FreeRng_fips(rng));
+    }
+
+    @Test
+    public void GenerateBlockShouldRejectBadBufSzUsingByteBuffer() {
+        Rng rng = new Rng();
+        ByteBuffer buf = ByteBuffer.allocateDirect(32);
+
+        assertEquals(WolfCrypt.SUCCESS, Fips.InitRng_fips(rng));
+
+        /* valid request within capacity fills the buffer */
+        assertEquals(WolfCrypt.SUCCESS,
+            Fips.RNG_GenerateBlock_fips(rng, buf, 32));
+
+        byte[] filled = new byte[32];
+        buf.duplicate().get(filled);
+        assertFalse("buffer should not be all zeros after generate",
+            Arrays.equals(filled, new byte[32]));
+
+        /* zero length is admitted by the guard and handled by the RNG */
+        assertEquals(WolfCrypt.SUCCESS,
+            Fips.RNG_GenerateBlock_fips(rng, buf, 0));
+
+        /* negative bufSz is rejected before the RNG call */
+        assertEquals(WolfCryptError.BAD_FUNC_ARG.getCode(),
+            Fips.RNG_GenerateBlock_fips(rng, buf, -1));
+
+        /* bufSz larger than capacity is rejected before the RNG call */
+        assertEquals(WolfCryptError.BAD_FUNC_ARG.getCode(),
+            Fips.RNG_GenerateBlock_fips(rng, buf, 33));
+
+        assertEquals(WolfCrypt.SUCCESS, Fips.FreeRng_fips(rng));
+    }
+
+    @Test
+    public void GenerateBlockShouldRejectBadBufSzUsingByteArray() {
+        Rng rng = new Rng();
+        byte[] buf = new byte[32];
+
+        assertEquals(WolfCrypt.SUCCESS, Fips.InitRng_fips(rng));
+
+        /* valid request within length fills the buffer */
+        assertEquals(WolfCrypt.SUCCESS,
+                Fips.RNG_GenerateBlock_fips(rng, buf, 32));
+        assertFalse("buffer should not be all zeros after generate",
+                Arrays.equals(buf, new byte[32]));
+
+        /* zero length is admitted by the guard and handled by the RNG */
+        assertEquals(WolfCrypt.SUCCESS,
+                Fips.RNG_GenerateBlock_fips(rng, buf, 0));
+
+        /* negative bufSz is rejected before the RNG call */
+        assertEquals(WolfCryptError.BAD_FUNC_ARG.getCode(),
+                Fips.RNG_GenerateBlock_fips(rng, buf, -1));
+
+        /* bufSz larger than the array is rejected before the RNG call */
+        assertEquals(WolfCryptError.BAD_FUNC_ARG.getCode(),
+                Fips.RNG_GenerateBlock_fips(rng, buf, 33));
+
         assertEquals(WolfCrypt.SUCCESS, Fips.FreeRng_fips(rng));
     }
 
@@ -122,5 +183,56 @@ public class RngFipsTest extends FipsTest {
                     entropyA, inputA[i].length() / 2, entropyB,
                     inputB[i].length() / 2, expected, result[i].length() / 2));
         }
+    }
+
+    @Test
+    public void healthTestShouldRejectUndersizedOutputUsingByteArray() {
+        /* outputSz claims 256 bytes but the array is only 1 byte */
+        assertEquals(WolfCryptError.BAD_FUNC_ARG.getCode(),
+            Fips.RNG_HealthTest_fips(0, new byte[48], 48, null, 0,
+                new byte[1], 256));
+    }
+
+    @Test
+    public void healthTestShouldRejectUndersizedEntropyBUsingByteArray() {
+        /* with reseed set, entropyB must hold entropyBSz bytes */
+        assertEquals(WolfCryptError.BAD_FUNC_ARG.getCode(),
+            Fips.RNG_HealthTest_fips(1, new byte[48], 48, new byte[1], 32,
+                new byte[256], 256));
+    }
+
+    @Test
+    public void healthTestShouldRejectUndersizedOutputUsingByteBuffer() {
+        ByteBuffer entropyA = ByteBuffer.allocateDirect(48);
+        ByteBuffer output = ByteBuffer.allocateDirect(1);
+
+        assertEquals(WolfCryptError.BAD_FUNC_ARG.getCode(),
+            Fips.RNG_HealthTest_fips(0, entropyA, 48, null, 0, output, 256));
+    }
+
+    @Test
+    public void generateBlockShouldRejectUndersizedBufferUsingByteArray() {
+        Rng rng = new Rng();
+
+        assertEquals(WolfCrypt.SUCCESS, Fips.InitRng_fips(rng));
+
+        /* bufSz claims 256 bytes but the array is only 1 byte */
+        assertEquals(WolfCryptError.BAD_FUNC_ARG.getCode(),
+            Fips.RNG_GenerateBlock_fips(rng, new byte[1], 256));
+
+        Fips.FreeRng_fips(rng);
+    }
+
+    @Test
+    public void generateBlockShouldRejectNegativeSizeUsingByteBuffer() {
+        Rng rng = new Rng();
+        ByteBuffer buf = ByteBuffer.allocateDirect(32);
+
+        assertEquals(WolfCrypt.SUCCESS, Fips.InitRng_fips(rng));
+
+        assertEquals(WolfCryptError.BAD_FUNC_ARG.getCode(),
+            Fips.RNG_GenerateBlock_fips(rng, buf, -1));
+
+        Fips.FreeRng_fips(rng);
     }
 }

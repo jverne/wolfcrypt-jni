@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -28,6 +28,7 @@ import java.util.Arrays;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.Assume;
 import org.junit.BeforeClass;
@@ -130,6 +131,34 @@ public class AesGmacTest {
         wrongTag[0] ^= 1; /* flip one bit */
         boolean shouldFail = AesGmac.verify(key, iv, authIn, wrongTag);
         assertFalse(shouldFail);
+    }
+
+    @Test
+    public void testVerifyInvalidArgsShouldThrow() {
+        if (!FeatureDetect.AesGmacEnabled()) {
+            /* skip test if AES-GMAC is not compiled in native wolfCrypt */
+            return;
+        }
+
+        byte[] iv = new byte[12];
+        byte[] authIn = new byte[16];
+        byte[] authTag = new byte[Aes.BLOCK_SIZE];
+
+        /* null key is an operational error, not a tag mismatch */
+        try {
+            AesGmac.verify(null, iv, authIn, authTag);
+            fail("verify() should have thrown for null key");
+        } catch (WolfCryptException e) {
+            /* expected */
+        }
+
+        /* invalid key length is an operational error, not a tag mismatch */
+        try {
+            AesGmac.verify(new byte[5], iv, authIn, authTag);
+            fail("verify() should have thrown for invalid key length");
+        } catch (WolfCryptException e) {
+            /* expected */
+        }
     }
 
     @Test
@@ -349,6 +378,46 @@ public class AesGmacTest {
     }
 
     @Test
+    public void testAesGmacSetKeyAfterReleaseThrows() {
+        if (!FeatureDetect.AesGmacEnabled()) {
+            /* skip test if AES-GMAC is not compiled in native wolfCrypt */
+            return;
+        }
+
+        AesGmac gmac = new AesGmac();
+        gmac.setKey(new byte[16]);
+        gmac.releaseNativeStruct();
+
+        /* Re-keying a released object must throw, its AES was freed */
+        try {
+            gmac.setKey(new byte[16]);
+            fail("Expected IllegalStateException");
+        } catch (IllegalStateException e) {
+            /* Expected */
+        }
+    }
+
+    @Test
+    public void testAesGmacReleaseBeforeSetKey() {
+        if (!FeatureDetect.AesGmacEnabled()) {
+            /* skip test if AES-GMAC is not compiled in native wolfCrypt */
+            return;
+        }
+
+        /* Release with no key set must free quietly, twice is harmless */
+        AesGmac gmac = new AesGmac();
+        gmac.releaseNativeStruct();
+        gmac.releaseNativeStruct();
+
+        try {
+            gmac.setKey(new byte[16]);
+            fail("Expected IllegalStateException");
+        } catch (IllegalStateException e) {
+            /* Expected */
+        }
+    }
+
+    @Test
     public void testAesGmacInvalidInputs() {
         if (!FeatureDetect.AesGmacEnabled()) {
             /* skip test if AES-GMAC is not compiled in native wolfCrypt */
@@ -565,7 +634,8 @@ public class AesGmacTest {
             });
         }
 
-        latch.await();
+        assertTrue("timed out waiting for threads to finish",
+            latch.await(120, TimeUnit.SECONDS));
         service.shutdown();
 
         for (Exception e : exception) {

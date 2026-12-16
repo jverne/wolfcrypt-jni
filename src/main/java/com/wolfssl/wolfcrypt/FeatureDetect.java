@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -77,6 +77,20 @@ public class FeatureDetect {
     public static native boolean Sha3Enabled();
 
     /**
+     * Tests if SHAKE-128 is compiled into the native wolfSSL library.
+     *
+     * @return true if enabled, otherwise false if not compiled in.
+     */
+    public static native boolean Shake128Enabled();
+
+    /**
+     * Tests if SHAKE-256 is compiled into the native wolfSSL library.
+     *
+     * @return true if enabled, otherwise false if not compiled in.
+     */
+    public static native boolean Shake256Enabled();
+
+    /**
      * Tests if AES is compiled into the native wolfSSL library.
      *
      * @return true if enabled, otherwise false if not compiled in.
@@ -134,6 +148,32 @@ public class FeatureDetect {
     public static native boolean AesOfbEnabled();
 
     /**
+     * Tests if AES-CFB is compiled into the native wolfSSL library for both
+     * directions (WOLFSSL_AES_CFB and HAVE_AES_DECRYPT).
+     *
+     * @return true if enabled, otherwise false if not compiled in.
+     */
+    public static native boolean AesCfbEnabled();
+
+    /**
+     * Tests if AES-CFB with 1-bit feedback (CFB1) is compiled into the
+     * native wolfSSL library for both directions (WOLFSSL_AES_CFB and
+     * HAVE_AES_DECRYPT, not WOLFSSL_NO_AES_CFB_1_8).
+     *
+     * @return true if enabled, otherwise false if not compiled in.
+     */
+    public static native boolean AesCfb1Enabled();
+
+    /**
+     * Tests if AES-CFB with 8-bit feedback (CFB8) is compiled into the
+     * native wolfSSL library for both directions (WOLFSSL_AES_CFB and
+     * HAVE_AES_DECRYPT, not WOLFSSL_NO_AES_CFB_1_8).
+     *
+     * @return true if enabled, otherwise false if not compiled in.
+     */
+    public static native boolean AesCfb8Enabled();
+
+    /**
      * Tests if AES decrypt functionality (HAVE_AES_DECRYPT) is compiled into
      * the native wolfSSL library.
      *
@@ -169,6 +209,29 @@ public class FeatureDetect {
      * @return true if enabled, otherwise false if not compiled in.
      */
     public static native boolean AesCtsEnabled();
+
+    /**
+     * Tests if AES-XTS is compiled into the native wolfSSL library.
+     *
+     * @return true if enabled, otherwise false if not compiled in.
+     */
+    public static native boolean AesXtsEnabled();
+
+    /**
+     * Tests if the AES-XTS streaming API (WOLFSSL_AESXTS_STREAM) is
+     * compiled into the native wolfSSL library.
+     *
+     * @return true if enabled, otherwise false if not compiled in.
+     */
+    public static native boolean AesXtsStreamEnabled();
+
+    /**
+     * Tests if AES Key Wrap (RFC 3394 / NIST SP 800-38F KW) is compiled
+     * into the native wolfSSL library (HAVE_AES_KEYWRAP).
+     *
+     * @return true if enabled, otherwise false if not compiled in.
+     */
+    public static native boolean AesKeyWrapEnabled();
 
     /**
      * Tests if AES-CMAC is compiled into the native wolfSSL library.
@@ -326,6 +389,14 @@ public class FeatureDetect {
     public static native boolean RsaPssEnabled();
 
     /**
+     * Tests if RSA-PSS salt lengths longer than the digest are supported by
+     * the native wolfSSL library.
+     *
+     * @return true if supported, otherwise false.
+     */
+    public static native boolean RsaPssLongSaltEnabled();
+
+    /**
      * Tests if RSA-OAEP is compiled into the native wolfSSL library.
      *
      * @return true if enabled, otherwise false if not compiled in.
@@ -333,11 +404,30 @@ public class FeatureDetect {
     public static native boolean RsaOaepEnabled();
 
     /**
-     * Tests if DH is compiled into the native wolfSSL library.
+     * Tests if raw RSA primitive wc_RsaDirect() is compiled into the
+     * native wolfSSL library.
      *
      * @return true if enabled, otherwise false if not compiled in.
      */
+    public static native boolean RsaNoPaddingEnabled();
+
+    /**
+     * Tests if DH is compiled into the native wolfSSL library and enabled
+     * at runtime.
+     *
+     * @return true if enabled, otherwise false if not compiled in or
+     *         disabled at runtime.
+     */
     public static native boolean DhEnabled();
+
+    /**
+     * Tests if WOLFSSL_DH_EXTRA is compiled into the native wolfSSL library
+     * and DH is enabled at runtime.
+     *
+     * @return true if enabled, otherwise false if not compiled in or DH is
+     *         disabled at runtime.
+     */
+    public static native boolean DhExtraEnabled();
 
     /**
      * Tests if ECC is compiled into the native wolfSSL library.
@@ -376,11 +466,131 @@ public class FeatureDetect {
     public static native boolean Ed25519Enabled();
 
     /**
+     * Tests if the Ed25519 streaming verify API is compiled into the native
+     * wolfSSL library.
+     *
+     * @return true if enabled, otherwise false if not compiled in.
+     */
+    public static native boolean Ed25519StreamingVerifyEnabled();
+
+    /**
+     * Tests if Ed448 is compiled into the native wolfSSL library.
+     *
+     * @return true if enabled, otherwise false if not compiled in.
+     */
+    public static native boolean Ed448Enabled();
+
+    /**
+     * Tests if the Ed448 streaming verify API is compiled into the native
+     * wolfSSL library.
+     *
+     * @return true if enabled, otherwise false if not compiled in.
+     */
+    public static native boolean Ed448StreamingVerifyEnabled();
+
+    /**
+     * Tests if Ed25519 key generation is compiled into the native wolfSSL
+     * library (HAVE_ED25519 without NO_ED25519_MAKE_KEY).
+     *
+     * @return true if enabled, otherwise false if not compiled in.
+     */
+    public static native boolean Ed25519KeyGenEnabled();
+
+    /**
+     * Tests if Ed448 key generation is compiled into the native wolfSSL
+     * library.
+     *
+     * @return true if enabled, otherwise false if not compiled in.
+     */
+    public static native boolean Ed448KeyGenEnabled();
+
+    /**
      * Tests if WOLFSSL_PUBLIC_MP is defined in the native wolfSSL library.
      *
      * @return true if WOLFSSL_PUBLIC_MP is defined, otherwise false.
      */
     public static native boolean WolfSSLPublicMpEnabled();
+
+    /**
+     * Tests if ML-KEM (FIPS 203) is compiled into the native wolfSSL library.
+     *
+     * @return true if enabled (WOLFSSL_HAVE_MLKEM), otherwise false if not
+     *         compiled in.
+     */
+    public static native boolean MlKemEnabled();
+
+    /**
+     * Tests if ML-DSA (FIPS 204, formerly Dilithium) is compiled into the
+     * native wolfSSL library.
+     *
+     * @return true if enabled (HAVE_DILITHIUM or WOLFSSL_HAVE_MLDSA),
+     *         otherwise false if not compiled in.
+     */
+    public static native boolean MlDsaEnabled();
+
+    /**
+     * Tests if SLH-DSA (FIPS 205) is compiled into the native wolfSSL
+     * library.
+     *
+     * @return true if enabled (WOLFSSL_HAVE_SLHDSA), otherwise false if not
+     *         compiled in.
+     */
+    public static native boolean SlhDsaEnabled();
+
+    /**
+     * Tests if SLH-DSA (FIPS 205) key generation and signing are compiled
+     * into the native wolfSSL library. False on verify-only native builds.
+     *
+     * @return true if enabled (WOLFSSL_HAVE_SLHDSA without
+     *         WOLFSSL_SLHDSA_VERIFY_ONLY), otherwise false if not
+     *         compiled in.
+     */
+    public static native boolean SlhDsaKeyGenEnabled();
+
+    /**
+     * Tests if given ML-DSA level is compiled into native wolfSSL.
+     *
+     * Probes native key initialization at runtime, so the result exactly
+     * matches what key operations will accept, including level-restricted
+     * native wolfSSL builds.
+     *
+     * @param level ML-DSA level, one of MlDsa.ML_DSA_44/65/87
+     *
+     * @return true if the level is compiled in and usable, otherwise false
+     */
+    public static native boolean MlDsaLevelEnabled(int level);
+
+    /**
+     * Tests if given SLH-DSA parameter set is compiled into native wolfSSL.
+     *
+     * Probes native key initialization at runtime, so the result exactly
+     * matches what key operations will accept, including parameter set
+     * restricted native wolfSSL builds (ex: --enable-slhdsa=128f,sha2-128f).
+     *
+     * @param param SLH-DSA parameter set, one of SlhDsa.SLH_DSA_*
+     *
+     * @return true if the parameter set is compiled in and usable,
+     *         otherwise false
+     */
+    public static native boolean SlhDsaParamEnabled(int param);
+
+    /**
+     * Tests if LMS/HSS (RFC 8554) is compiled into the native wolfSSL
+     * library.
+     *
+     * @return true if enabled (WOLFSSL_HAVE_LMS with native wolfSSL 5.9.2
+     *         or later), otherwise false.
+     */
+    public static native boolean LmsEnabled();
+
+    /**
+     * Tests if XMSS/XMSS^MT (RFC 8391) is compiled into the native wolfSSL
+     * library.
+     *
+     * @return true if enabled (WOLFSSL_HAVE_XMSS with native wolfSSL 5.9.2
+     *         or later), otherwise false.
+     */
+    public static native boolean XmssEnabled();
 
     /**
      * Loads JNI library.

@@ -44,6 +44,9 @@ public class CryptoBenchmark {
       "secp384r1", "secp521r1"};
     private static final int[] DH_KEY_SIZES = {2048, 3072, 4096};
     private static final String DH_ALGORITHM = "DH";
+    private static final String[] ED_DSA_CURVES = {"Ed25519", "Ed448"};
+    private static final String[] ML_DSA_LEVELS = {"ML-DSA-44",
+      "ML-DSA-65", "ML-DSA-87"};
 
     /* Benchmark type constants */
     private static final String BENCHMARK_ALL = "all";
@@ -58,6 +61,8 @@ public class CryptoBenchmark {
     private static final String BENCHMARK_SIGNATURE = "signature";
     private static final String BENCHMARK_KEYGEN = "keygen";
     private static final String BENCHMARK_RANDOM = "random";
+    private static final String BENCHMARK_MLDSA = "mldsa";
+    private static final String BENCHMARK_EDDSA = "eddsa";
 
     /**
      * Prints usage instructions for the benchmark tool
@@ -86,6 +91,10 @@ public class CryptoBenchmark {
         System.out.println("  keygen     - Key generator benchmarks");
         System.out.println(
           "  random     - Secure random number generator benchmarks");
+        System.out.println(
+          "  mldsa      - ML-DSA (FIPS 204) key gen/sign/verify benchmarks");
+        System.out.println(
+          "  eddsa      - Ed25519/Ed448 key gen/sign/verify benchmarks");
         System.out.println("\nExample: java CryptoBenchmark rsa");
     }
 
@@ -767,6 +776,101 @@ public class CryptoBenchmark {
           finalProviderName, "EC");
     }
 
+    /* Key gen, sign, and verify benchmark for a signature scheme whose
+     * KeyPairGenerator and Signature share one algorithm name and need no
+     * initialize()/setParameter() (ML-DSA parameter sets, EdDSA curves). */
+    private static void runNamedSignatureBenchmark(String providerName,
+        String algorithm) throws Exception {
+
+        KeyPairGenerator keyGen;
+        KeyPair keyPair;
+        Signature signature;
+        byte[] testData;
+        byte[] sig;
+        long ops;
+        long startTime;
+        double elapsedTime;
+
+        testData = generateTestData(SMALL_MESSAGE_SIZE);
+
+        keyGen = KeyPairGenerator.getInstance(algorithm, providerName);
+        signature = Signature.getInstance(algorithm, providerName);
+
+        /* Key generation benchmark */
+        TimingResult keyGenResult = runBenchmark(() -> {
+            try {
+                keyGen.generateKeyPair();
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        });
+
+        double keyGenOpsPerSec =
+            keyGenResult.operations / keyGenResult.elapsedTime;
+        System.out.printf(" %-40s  %8d ops took %.3f sec, %8.3f ops/sec%n",
+            algorithm + " key gen (" + providerName + ")",
+            keyGenResult.operations, keyGenResult.elapsedTime,
+            keyGenOpsPerSec);
+        results.add(new BenchmarkResult(providerName, algorithm + " key gen",
+            keyGenOpsPerSec));
+
+        /* Generate one key pair for sign/verify benchmarks */
+        keyPair = keyGen.generateKeyPair();
+
+        /* Confirm sign/verify works before benchmarking */
+        signature.initSign(keyPair.getPrivate());
+        signature.update(testData);
+        sig = signature.sign();
+
+        for (int i = 0; i < WARMUP_ITERATIONS; i++) {
+            signature.initSign(keyPair.getPrivate());
+            signature.update(testData);
+            signature.sign();
+
+            signature.initVerify(keyPair.getPublic());
+            signature.update(testData);
+            signature.verify(sig);
+        }
+
+        /* Signing benchmark */
+        ops = 0;
+        startTime = System.nanoTime();
+        elapsedTime = 0;
+        do {
+            signature.initSign(keyPair.getPrivate());
+            signature.update(testData);
+            signature.sign();
+            ops++;
+            elapsedTime = (System.nanoTime() - startTime) / 1_000_000_000.0;
+        } while (elapsedTime < TEST_MIN_TIME_SECONDS);
+
+        double signOpsPerSec = ops / elapsedTime;
+        System.out.printf(" %-40s  %8d ops took %.3f sec, %8.3f ops/sec%n",
+            algorithm + " sign (" + providerName + ")", ops, elapsedTime,
+            signOpsPerSec);
+        results.add(new BenchmarkResult(providerName, algorithm + " sign",
+            signOpsPerSec));
+
+        /* Verification benchmark */
+        ops = 0;
+        startTime = System.nanoTime();
+        elapsedTime = 0;
+        do {
+            signature.initVerify(keyPair.getPublic());
+            signature.update(testData);
+            signature.verify(sig);
+            ops++;
+            elapsedTime = (System.nanoTime() - startTime) / 1_000_000_000.0;
+        } while (elapsedTime < TEST_MIN_TIME_SECONDS);
+
+        double verifyOpsPerSec = ops / elapsedTime;
+        System.out.printf(" %-40s  %8d ops took %.3f sec, %8.3f ops/sec%n",
+            algorithm + " verify (" + providerName + ")", ops, elapsedTime,
+            verifyOpsPerSec);
+        results.add(new BenchmarkResult(providerName, algorithm + " verify",
+            verifyOpsPerSec));
+    }
+
     /* Get HMAC algorithms for a specific provider */
     private static Set<String> getHmacAlgorithms(String providerName) {
         return getAlgorithmsForService(providerName, "Mac");
@@ -1203,6 +1307,16 @@ public class CryptoBenchmark {
         }
 
         for (String algorithm : supportedAlgorithms) {
+            /* ML-DSA and EdDSA are benchmarked separately by the dedicated
+             * "mldsa" / "eddsa" sections, skip them here so the generic
+             * RSA/ECDSA/DSA runner does not report them as unsupported.
+             * Case-insensitive prefix check, locale-independent. */
+            if (algorithm.regionMatches(true, 0, "ML-DSA", 0, 6) ||
+                algorithm.regionMatches(true, 0, "EdDSA", 0, 5) ||
+                algorithm.regionMatches(true, 0, "Ed25519", 0, 7) ||
+                algorithm.regionMatches(true, 0, "Ed448", 0, 5)) {
+                continue;
+            }
             try {
                 runSignatureBenchmark(algorithm, providerName);
             } catch (Exception e) {
@@ -1441,6 +1555,10 @@ public class CryptoBenchmark {
                   !FeatureDetect.Sha512Enabled()) isEnabled = false;
                 else if (algorithm.startsWith("SHA3-") &&
                   !FeatureDetect.Sha3Enabled()) isEnabled = false;
+                else if (algorithm.startsWith("SHAKE128") &&
+                  !FeatureDetect.Shake128Enabled()) isEnabled = false;
+                else if (algorithm.startsWith("SHAKE256") &&
+                  !FeatureDetect.Shake256Enabled()) isEnabled = false;
 
                 if (!isEnabled) {
                     System.out.printf(" %-40s  Not enabled in wolfCrypt%n",
@@ -1788,6 +1906,8 @@ public class CryptoBenchmark {
                     arg.equals(BENCHMARK_SIGNATURE) ||
                     arg.equals(BENCHMARK_KEYGEN) ||
                     arg.equals(BENCHMARK_RANDOM) ||
+                    arg.equals(BENCHMARK_MLDSA) ||
+                    arg.equals(BENCHMARK_EDDSA) ||
                     arg.equals(BENCHMARK_ALL)) {
                     benchmarkToRun = arg;
                 } else {
@@ -1938,6 +2058,64 @@ public class CryptoBenchmark {
                             System.out.printf(
                               "Failed to benchmark %s with provider %s: %s%n",
                                 curve, provider.getName(), e.getMessage());
+                        }
+                    }
+                }
+            }
+
+            /* Run ML-DSA benchmarks with clean provider setup */
+            if (shouldRunBenchmark(BENCHMARK_MLDSA, benchmarkToRun)) {
+                System.out.println("\n-----------------------------------------"
+                  + "------------------------------------");
+                System.out.println("ML-DSA Benchmark Results");
+                System.out.println("-------------------------------------------"
+                  + "----------------------------------\n");
+
+                for (Provider provider : providers) {
+                    if (provider instanceof WolfCryptProvider &&
+                      !FeatureDetect.MlDsaEnabled()) {
+                        continue;
+                    }
+                    setupProvidersForTest(provider);
+                    System.out.println("\n" + provider.getName() + ":");
+                    for (String level : ML_DSA_LEVELS) {
+                        try {
+                            runNamedSignatureBenchmark(
+                                provider.getName(), level);
+                        } catch (Exception e) {
+                            System.out.printf(" %-40s  Not supported: %s%n",
+                                level + " (" + provider.getName() + ")",
+                                e.getMessage());
+                        }
+                    }
+                }
+            }
+
+            /* Run EdDSA benchmarks with clean provider setup */
+            if (shouldRunBenchmark(BENCHMARK_EDDSA, benchmarkToRun)) {
+                System.out.println("\n-----------------------------------------"
+                  + "------------------------------------");
+                System.out.println("EdDSA (Ed25519 / Ed448) Benchmark Results");
+                System.out.println("-------------------------------------------"
+                  + "----------------------------------\n");
+
+                for (Provider provider : providers) {
+                    if (provider instanceof WolfCryptProvider &&
+                      !FeatureDetect.Ed25519KeyGenEnabled() &&
+                      !FeatureDetect.Ed448KeyGenEnabled()) {
+                        continue;
+                    }
+                    setupProvidersForTest(provider);
+                    System.out.println("\n" + provider.getName() + ":");
+                    for (String curve : ED_DSA_CURVES) {
+                        try {
+                            runNamedSignatureBenchmark(
+                                provider.getName(), curve);
+                        } catch (Exception e) {
+                            System.out.printf(
+                              " %-40s  Not supported: %s%n",
+                              curve + " (" + provider.getName() + ")",
+                              e.getMessage());
                         }
                     }
                 }

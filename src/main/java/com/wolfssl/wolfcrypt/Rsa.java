@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -36,6 +36,25 @@ public class Rsa extends NativeStruct {
      * Minimum RSA key size in bits, as supported by native wolfSSL
      */
     public static final int RSA_MIN_SIZE = Rsa.rsaMinSize();
+
+    /**
+     * Minimum RSA public exponent for key generation, as supported by
+     * native wolfSSL. WC_RSA_EXPONENT (65537) on wolfCrypt FIPS builds per
+     * FIPS 186-4/186-5, otherwise 3.
+     */
+    public static final long RSA_MIN_EXPONENT = Rsa.rsaMinExponent();
+
+    /** direct() operation, encrypt with public key */
+    public static final int RSA_PUBLIC_ENCRYPT = 0;
+    /** direct() operation, decrypt with public key */
+    public static final int RSA_PUBLIC_DECRYPT = 1;
+    /** direct() operation, encrypt with private key */
+    public static final int RSA_PRIVATE_ENCRYPT = 2;
+    /** direct() operation, decrypt with private key */
+    public static final int RSA_PRIVATE_DECRYPT = 3;
+
+    /** PKCS#1 v1.5 padding overhead in bytes */
+    public static final int RSA_MIN_PAD_SZ = 11;
 
     /**
      * Used to indicate that salt length is the same as hash length
@@ -155,6 +174,7 @@ public class Rsa extends NativeStruct {
     private native byte[] wc_RsaSSL_Verify(byte[] data)
             throws WolfCryptException;
     private static native int rsaMinSize();
+    private static native long rsaMinExponent();
 
     /* RSA-PSS functions */
     private native byte[] wc_RsaPSS_Sign(byte[] data, long hashType, int mgf,
@@ -172,6 +192,10 @@ public class Rsa extends NativeStruct {
             int hashType, int mgf) throws WolfCryptException;
     private native byte[] wc_RsaPrivateDecrypt_ex(byte[] data,
             int hashType, int mgf) throws WolfCryptException;
+
+    /* Raw RSA primitive */
+    private native byte[] wc_RsaDirect(byte[] data, int opType, Rng rng)
+            throws WolfCryptException;
 
     /**
      * Create new Rsa object.
@@ -242,6 +266,17 @@ public class Rsa extends NativeStruct {
      */
     public static native long getDefaultRsaExponent();
 
+    /**
+     * Checks if native wolfCrypt RSA key generation supports a key size,
+     * from native RSA_MIN_SIZE, RSA_MAX_SIZE, and the wolfCrypt FIPS v6+
+     * WC_RSA_FIPS_GEN_MIN.
+     *
+     * @param size RSA key size in bits
+     *
+     * @return true if key generation supports this size
+     */
+    public static native boolean keyGenSizeAllowed(int size);
+
     @Override
     public synchronized void releaseNativeStruct() {
         synchronized (stateLock) {
@@ -250,8 +285,8 @@ public class Rsa extends NativeStruct {
 
                 synchronized (pointerLock) {
                     wc_FreeRsaKey();
+                    super.releaseNativeStruct();
                 }
-                super.releaseNativeStruct();
                 state = WolfCryptState.RELEASED;
             }
         }
@@ -893,9 +928,12 @@ public class Rsa extends NativeStruct {
      *            with SHA-256)
      * @param saltLen salt length in bytes, or special value
      *
-     * @return true if signature is valid, false otherwise
+     * @return true if the signature is valid, false if it does not verify,
+     *         including when the configured hash, MGF, or salt length is not
+     *         supported by the linked native wolfSSL
      *
-     * @throws WolfCryptException if native operation fails
+     * @throws WolfCryptException on invalid arguments or memory allocation
+     *         failure
      * @throws IllegalStateException if public key has not been set, if object
      *         fails to initialize, or if releaseNativeStruct() has been
      *         called and object has been released.
@@ -921,9 +959,11 @@ public class Rsa extends NativeStruct {
      * @param mgf mask generation function (WC_MGF1SHA256 for MGF1 with SHA-256)
      * @param saltLen salt length in bytes, or special value
      *
-     * @return true if signature is valid, false otherwise
+     * @return true if signature is valid, false if the signature does not
+     *         verify against the provided digest
      *
-     * @throws WolfCryptException if native operation fails
+     * @throws WolfCryptException on invalid arguments or memory
+     *         allocation failure
      * @throws IllegalStateException if public key has not been set, if object
      *         fails to initialize, or if releaseNativeStruct() has been
      *         called and object has been released.
@@ -950,9 +990,12 @@ public class Rsa extends NativeStruct {
      * @param mgf mask generation function (WC_MGF1SHA256 for MGF1 with SHA-256)
      * @param saltLen salt length in bytes, or special value
      *
-     * @return true if padding is valid, false otherwise
+     * @return true if padding is valid, false otherwise, including for
+     *         hashType, mgf, or saltLen values rejected during decode
      *
-     * @throws WolfCryptException if native operation fails
+     * @throws WolfCryptException on invalid arguments detected before
+     *         signature decode
+     * @throws OutOfMemoryError on memory allocation failure
      * @throws IllegalStateException if object fails to initialize, or if
      *         releaseNativeStruct() has been called and object has been
      *         released.
@@ -1055,5 +1098,50 @@ public class Rsa extends NativeStruct {
             return wc_RsaPrivateDecrypt_ex(ciphertext, hashType, mgf);
         }
     }
-}
 
+    /**
+     * Raw RSA primitive with no padding. Input and output are the key size.
+     * Private decrypt requires input in the range 2 to n - 2 and fails with
+     * RSA_OUT_OF_RANGE_E otherwise, whether the other types are range
+     * checked depends on the native wolfSSL version.
+     *
+     * @param input data to process, key size bytes
+     * @param opType RSA_PUBLIC_ENCRYPT, RSA_PUBLIC_DECRYPT,
+     *        RSA_PRIVATE_ENCRYPT, or RSA_PRIVATE_DECRYPT
+     * @param rng initialized Rng object, used for blinding
+     *
+     * @return output data as byte array, key size bytes
+     *
+     * @throws WolfCryptException if the input length or value is invalid,
+     *         the primitive is not compiled in, or native operation fails
+     * @throws IllegalStateException if the needed key has not been set, if
+     *         object fails to initialize, or if releaseNativeStruct() has
+     *         been called and object has been released.
+     * @throws IllegalArgumentException if input or rng is null, or opType
+     *         is invalid
+     */
+    public synchronized byte[] direct(byte[] input, int opType, Rng rng)
+        throws WolfCryptException {
+
+        if (input == null) {
+            throw new IllegalArgumentException("Input data cannot be null");
+        }
+
+        if (rng == null) {
+            throw new IllegalArgumentException("Rng object cannot be null");
+        }
+
+        if (opType < RSA_PUBLIC_ENCRYPT || opType > RSA_PRIVATE_DECRYPT) {
+            throw new IllegalArgumentException("Invalid opType value: " +
+                opType);
+        }
+
+        checkStateAndInitialize();
+        throwIfKeyNotLoaded(opType == RSA_PRIVATE_ENCRYPT ||
+            opType == RSA_PRIVATE_DECRYPT);
+
+        synchronized (pointerLock) {
+            return wc_RsaDirect(input, opType, rng);
+        }
+    }
+}

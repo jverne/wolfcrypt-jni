@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -29,11 +29,15 @@ import org.junit.runner.Description;
 import org.junit.Test;
 import org.junit.BeforeClass;
 
+import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Random;
 import java.util.Arrays;
+import java.util.Locale;
 import java.util.Iterator;
+import java.util.Set;
+import java.util.HashSet;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.CountDownLatch;
@@ -62,6 +66,7 @@ import java.security.interfaces.RSAPrivateKey;
 import java.security.interfaces.RSAPrivateCrtKey;
 import java.security.interfaces.RSAPublicKey;
 import java.security.spec.RSAPrivateKeySpec;
+import java.security.spec.RSAPrivateCrtKeySpec;
 import java.security.spec.RSAPublicKeySpec;
 import java.security.spec.InvalidKeySpecException;
 import java.math.BigInteger;
@@ -78,11 +83,17 @@ import java.security.spec.InvalidParameterSpecException;
 import java.security.AlgorithmParameters;
 
 import com.wolfssl.wolfcrypt.FeatureDetect;
+import com.wolfssl.wolfcrypt.test.Util;
 import com.wolfssl.wolfcrypt.Aes;
+import com.wolfssl.wolfcrypt.AesGcm;
+import com.wolfssl.wolfcrypt.AesXts;
 import com.wolfssl.wolfcrypt.Fips;
+import com.wolfssl.wolfcrypt.test.Util;
 import com.wolfssl.provider.jce.WolfCryptProvider;
+import java.security.GeneralSecurityException;
 import com.wolfssl.wolfcrypt.WolfCryptException;
 import com.wolfssl.wolfcrypt.test.TimedTestWatcher;
+import com.wolfssl.wolfcrypt.test.Util;
 
 public class WolfCryptCipherTest {
 
@@ -98,9 +109,17 @@ public class WolfCryptCipherTest {
         "AES/ECB/PKCS5Padding",
         "AES/GCM/NoPadding",
         "AES/OFB/NoPadding",
+        "AES/XTS/NoPadding",
+        "AESWrap",
+        "AES/KW/NoPadding",
+        "AES/KW/PKCS5Padding",
+        "AES/CFB/NoPadding",
+        "AES/CFB8/NoPadding",
+        "AES/CFB1/NoPadding",
         "DESede/CBC/NoPadding",
         "RSA",
-        "RSA/ECB/PKCS1Padding"
+        "RSA/ECB/PKCS1Padding",
+        "RSA/ECB/NoPadding"
     };
 
     /* JCE provider to run below tests against */
@@ -125,6 +144,183 @@ public class WolfCryptCipherTest {
      * across all RSA encryption/decryption tests. */
     private static KeyPair rsaPair = null;
 
+    /* 2048-bit RSA private key (CRT components) and matching ciphertext
+     * used by testRSADecryptWrongKey*() below, avoids keygen. */
+    private static final BigInteger WRONG_N =
+        new BigInteger(
+            "ce37e8e3e15016a8c7a00bfaa0ba989d3b46d712e9ad3c88d958a1c09913" +
+            "aacc68e582910ba930e124b7e0af1389466747913728abde8f75f67c974e" +
+            "4f2016a5fa92cf5908c69d848b8a49bf1ff641b966a4d8a0b841e88177d2" +
+            "46b18267c29396e49f8bbcfb530465cdfff9911ecc83d6d64e8f8f38bf24" +
+            "a2b6dcf1f7261144fc3f440d3badf6a7b181a21a4237c04af670878d2544" +
+            "04d45d22bd1d4f577c5df4ecbfb7b954ce6dea65c38c3d8bbad2cfe70f87" +
+            "7f48eb666cc79e7d181c040b5aa1549366a8f166e1afc85430dbd2c2e467" +
+            "d0c261a60ec908ae082be23f0a953e2ecc90e7eb242834bb2b2c0ea31875" +
+            "c2f2f0926ab59101e586c13c570a834f", 16);
+    private static final BigInteger WRONG_E = new BigInteger("10001", 16);
+    private static final BigInteger WRONG_D =
+        new BigInteger(
+            "5d7d746c67780725d286c9178169c709b5577ae71ca088caa3faae2e6257" +
+            "cbbdab2aade4732c6bb80e8cfc64730f6fa720078241c2957e65a4ef3c2b" +
+            "68ecebc7a8cf89085cd5aa90ee302e19e37421bcdb7f8da46394a1c39c5e" +
+            "6ce549f11f8208cd3255c8420a937a5207a40dba304eef05ae8d2009c282" +
+            "69f04c3fb863fe3c7f4ab6ea4e77caa83c3c4afc612fb222caffe43dac7d" +
+            "983ba0a06f3793cef5d510b462fc923e6bd690e031b7d0afc9c164cfad3a" +
+            "c17fc5bfe93026a2dc1e5dcd415386593c4914f20392cf361797305b5e13" +
+            "9cccc5a67a8da8a1708250c6a956c0d7d434d1bfd44831528c69652241e1" +
+            "48f55b0a3b6a3bd600e5fe6ea6e3ae79", 16);
+    private static final BigInteger WRONG_P =
+        new BigInteger(
+            "ed873670adb26b946182172de98b7176230e6e33408567b6fd30b9d9cde5" +
+            "8a38f5e3a20f98a363562b3872d26767749e0f66c58acb1eb17031367b06" +
+            "032a7041106ae134d8e750c27722acde4c95b307f2354ef34b69bcae326c" +
+            "d79c258580819c4ac1d1273505f6ccb18ba6f14896ad1b663ceb7ca3949e" +
+            "8055419168844959", 16);
+    private static final BigInteger WRONG_Q =
+        new BigInteger(
+            "de415f3839708dec407d23955c31303a0b13a119440aaabc2b097f5dee68" +
+            "d1f32c3b756787b66d8d83ef23dc8010a6bfb9ec0c0cda548335f8b46b46" +
+            "d78452035cc96b7bb902df2394003c001b120b380b8f2990193eaced4b61" +
+            "dfbf7d7064262139778057a0856c6456d3957472f2598519d2744697e352" +
+            "5beb050b8bf074e7", 16);
+    private static final BigInteger WRONG_DP =
+        new BigInteger(
+            "3c7ba1b12f89af3b295926edd9fa57f9ed134f9c5d619af74da18ab19b6c" +
+            "47b61966cd6d8b408f9af1867e36757e3283cd082e651933c79af9ed1586" +
+            "8267dc0db55081e8231343cd40e8e37bf7a466e22f1ac3efcfd42ce76e8f" +
+            "a8976a3684727c89ccb0a57b2af99d45d879ba16f1c742a2d60060cc869b" +
+            "95b21ff016dd189", 16);
+    private static final BigInteger WRONG_DQ =
+        new BigInteger(
+            "95d05aeefb48f3619cd6bd75a07f4792d88492c3052a6b8c0b368bb43550" +
+            "52b527cbac87ece2fb55b8e929b3286011068bbca122c8c8cee9428bdb04" +
+            "15a20be658552d2e68b796d1d4a193d03e6f1b40dc09d46a5d99f1d6c249" +
+            "67191ce4f59cfe284e75249bff53e10ee5f0885e331e44a9f3428d933497" +
+            "ff7d9c18fc6b4961", 16);
+    private static final BigInteger WRONG_QINV =
+        new BigInteger(
+            "6617bdc3fdc5ce55a85374bb648615f0344a5c2f0a0a242523e5b6732352" +
+            "f033c498b354cbead470fff266a7395524f7f102cfced32b90e111c3808c" +
+            "0127cbb4bdfd627ccd2baf3369d104f013e81af50646c3728a3be8fecf3f" +
+            "35053dec6009c150a501eb1bdbae0d8b685f5c849d784d35b72e2bd2c14a" +
+            "d1b07eafee807341", 16);
+
+    /* PrivateKey built from WRONG_* components above. */
+    private static PrivateKey wrongRSAPrivateKey = null;
+
+    /* Ciphertext, when decrypted with the WRONG_* key above, returns
+     * RSA_BUFFER_E from native wolfSSL. */
+    private static final byte[] CIPHERTEXT_BUFFER_E = new byte[] {
+        (byte)0xbd, (byte)0x91, (byte)0x45, (byte)0x72, (byte)0xbb, (byte)0x89,
+        (byte)0xff, (byte)0x9f, (byte)0x9f, (byte)0x0e, (byte)0x3a, (byte)0x31,
+        (byte)0xde, (byte)0xd9, (byte)0xd5, (byte)0xc5, (byte)0x9d, (byte)0xf7,
+        (byte)0xa3, (byte)0x1b, (byte)0x5e, (byte)0xfa, (byte)0x3d, (byte)0x71,
+        (byte)0xe8, (byte)0x9a, (byte)0x4c, (byte)0xf3, (byte)0x2c, (byte)0x96,
+        (byte)0x3b, (byte)0x34, (byte)0xcc, (byte)0xea, (byte)0xb5, (byte)0x99,
+        (byte)0xb2, (byte)0x12, (byte)0x15, (byte)0x3e, (byte)0xc3, (byte)0xf8,
+        (byte)0x94, (byte)0xae, (byte)0x85, (byte)0x56, (byte)0x72, (byte)0xd9,
+        (byte)0x04, (byte)0xfc, (byte)0x9d, (byte)0x78, (byte)0x98, (byte)0x99,
+        (byte)0x78, (byte)0xa8, (byte)0x60, (byte)0x84, (byte)0x3a, (byte)0xfa,
+        (byte)0x9f, (byte)0x02, (byte)0x19, (byte)0x65, (byte)0x6c, (byte)0x1c,
+        (byte)0x0e, (byte)0x0d, (byte)0x6d, (byte)0x75, (byte)0x99, (byte)0x77,
+        (byte)0x87, (byte)0x3a, (byte)0x33, (byte)0x2a, (byte)0x2e, (byte)0x43,
+        (byte)0xb0, (byte)0x6c, (byte)0x1c, (byte)0x63, (byte)0x3e, (byte)0xdc,
+        (byte)0x63, (byte)0x80, (byte)0x6c, (byte)0xc0, (byte)0x42, (byte)0xbe,
+        (byte)0xff, (byte)0x1d, (byte)0xcd, (byte)0x5f, (byte)0xf3, (byte)0x1f,
+        (byte)0xae, (byte)0x62, (byte)0xf8, (byte)0x7d, (byte)0xd3, (byte)0x94,
+        (byte)0x8d, (byte)0x9a, (byte)0x97, (byte)0x11, (byte)0x8e, (byte)0x3a,
+        (byte)0x06, (byte)0x44, (byte)0x65, (byte)0x83, (byte)0x7b, (byte)0x21,
+        (byte)0x5f, (byte)0x36, (byte)0x5b, (byte)0xf7, (byte)0x99, (byte)0xe1,
+        (byte)0x25, (byte)0x60, (byte)0x94, (byte)0x34, (byte)0x72, (byte)0x2e,
+        (byte)0x52, (byte)0x3e, (byte)0xe4, (byte)0x18, (byte)0x17, (byte)0x4b,
+        (byte)0xd5, (byte)0x40, (byte)0x3b, (byte)0x1f, (byte)0x65, (byte)0x25,
+        (byte)0x7b, (byte)0xe3, (byte)0xfa, (byte)0x10, (byte)0x6f, (byte)0x9f,
+        (byte)0x13, (byte)0xaf, (byte)0x71, (byte)0xb3, (byte)0xcb, (byte)0xd7,
+        (byte)0x49, (byte)0xd7, (byte)0x60, (byte)0xa3, (byte)0x0f, (byte)0xed,
+        (byte)0xf5, (byte)0x60, (byte)0x00, (byte)0x59, (byte)0x01, (byte)0xd6,
+        (byte)0x71, (byte)0x21, (byte)0xf0, (byte)0xf9, (byte)0x45, (byte)0xa2,
+        (byte)0x79, (byte)0xf9, (byte)0x26, (byte)0x29, (byte)0x87, (byte)0x88,
+        (byte)0xa8, (byte)0xe3, (byte)0xe2, (byte)0xd7, (byte)0x75, (byte)0x8b,
+        (byte)0xe3, (byte)0xcf, (byte)0xf1, (byte)0xc0, (byte)0x73, (byte)0x78,
+        (byte)0xed, (byte)0x99, (byte)0x9d, (byte)0x12, (byte)0x1b, (byte)0xc3,
+        (byte)0xf7, (byte)0x70, (byte)0xe3, (byte)0x9a, (byte)0x5f, (byte)0x12,
+        (byte)0xbb, (byte)0x9f, (byte)0xcf, (byte)0xa3, (byte)0x53, (byte)0xeb,
+        (byte)0x05, (byte)0x5b, (byte)0x92, (byte)0xeb, (byte)0xe2, (byte)0x1d,
+        (byte)0x16, (byte)0xc1, (byte)0x8c, (byte)0x1f, (byte)0xc9, (byte)0xa0,
+        (byte)0xbc, (byte)0xb1, (byte)0x12, (byte)0x05, (byte)0x3d, (byte)0xa8,
+        (byte)0x7a, (byte)0xc3, (byte)0x52, (byte)0x37, (byte)0xd5, (byte)0xbe,
+        (byte)0xa9, (byte)0x79, (byte)0x8a, (byte)0x29, (byte)0x2e, (byte)0x9a,
+        (byte)0xbb, (byte)0x18, (byte)0xc6, (byte)0x3f, (byte)0x36, (byte)0x7d,
+        (byte)0x2a, (byte)0xc9, (byte)0x34, (byte)0x58, (byte)0xbb, (byte)0x9d,
+        (byte)0xd2, (byte)0x94, (byte)0x4c, (byte)0x07, (byte)0x95, (byte)0x73,
+        (byte)0xda, (byte)0xe5, (byte)0x8d, (byte)0x2c
+    };
+
+    /* All-0xFF 256-byte ciphertext, numerically equal to 2^2048 - 1 and
+     * larger than any 2048-bit RSA modulus. Native wc_RsaPrivateDecrypt()
+     * rejects with RSA_OUT_OF_RANGE_E ("Ciphertext to decrypt is out of
+     * range") before attempting any modular exponentiation. */
+    private static final byte[] CIPHERTEXT_OUT_OF_RANGE = new byte[256];
+    static {
+        Arrays.fill(CIPHERTEXT_OUT_OF_RANGE, (byte) 0xff);
+    }
+
+    /* Plaintext + matching stripped-leading-zero ciphertext pair, used by
+     * testRSADecryptAcceptsStrippedLeadingZeros below. */
+    private static final byte[] PLAINTEXT_LZS = new byte[] {
+        (byte)0x77, (byte)0x6f, (byte)0x6c, (byte)0x66, (byte)0x53, (byte)0x53,
+        (byte)0x4c, (byte)0x20, (byte)0x6c, (byte)0x65, (byte)0x61, (byte)0x64,
+        (byte)0x69, (byte)0x6e, (byte)0x67, (byte)0x2d, (byte)0x7a, (byte)0x65,
+        (byte)0x72, (byte)0x6f, (byte)0x20, (byte)0x73, (byte)0x74, (byte)0x72,
+        (byte)0x69, (byte)0x70, (byte)0x20, (byte)0x74, (byte)0x65, (byte)0x73,
+        (byte)0x74
+    };
+    private static final byte[] CIPHERTEXT_LZS = new byte[] {
+        (byte)0x3d, (byte)0xb9, (byte)0x24, (byte)0xa5, (byte)0x54, (byte)0xe3,
+        (byte)0xb9, (byte)0xde, (byte)0xe5, (byte)0xb1, (byte)0xd5, (byte)0x6b,
+        (byte)0xc0, (byte)0x2a, (byte)0xd0, (byte)0xb9, (byte)0xa1, (byte)0xfd,
+        (byte)0xf0, (byte)0x0c, (byte)0xcf, (byte)0xdc, (byte)0xc0, (byte)0x48,
+        (byte)0x07, (byte)0x2f, (byte)0xe5, (byte)0x32, (byte)0x55, (byte)0x5f,
+        (byte)0x81, (byte)0xaa, (byte)0x53, (byte)0x60, (byte)0x6b, (byte)0x1f,
+        (byte)0x26, (byte)0x95, (byte)0x2d, (byte)0xac, (byte)0x22, (byte)0x83,
+        (byte)0x40, (byte)0x1e, (byte)0xc3, (byte)0x90, (byte)0xbc, (byte)0x41,
+        (byte)0x98, (byte)0x37, (byte)0x76, (byte)0xc8, (byte)0x36, (byte)0xc8,
+        (byte)0xf7, (byte)0x7a, (byte)0xe1, (byte)0xf3, (byte)0x43, (byte)0xd5,
+        (byte)0x0d, (byte)0xe0, (byte)0x13, (byte)0x99, (byte)0x28, (byte)0xc4,
+        (byte)0xb5, (byte)0x11, (byte)0x12, (byte)0x1f, (byte)0x34, (byte)0x86,
+        (byte)0x94, (byte)0x05, (byte)0xf5, (byte)0xa3, (byte)0x2f, (byte)0x53,
+        (byte)0xdf, (byte)0xef, (byte)0x46, (byte)0x25, (byte)0x56, (byte)0xd2,
+        (byte)0x4f, (byte)0x6a, (byte)0x62, (byte)0xdb, (byte)0x69, (byte)0x1e,
+        (byte)0xcb, (byte)0x04, (byte)0x21, (byte)0x82, (byte)0xb3, (byte)0xa9,
+        (byte)0x32, (byte)0x9f, (byte)0xd3, (byte)0x02, (byte)0x81, (byte)0xa7,
+        (byte)0x93, (byte)0x95, (byte)0x9f, (byte)0xa9, (byte)0xcc, (byte)0xf7,
+        (byte)0xa9, (byte)0xc7, (byte)0x7f, (byte)0x21, (byte)0x9f, (byte)0xf5,
+        (byte)0x2b, (byte)0xba, (byte)0x6d, (byte)0xe2, (byte)0xf2, (byte)0x09,
+        (byte)0x36, (byte)0x00, (byte)0x5a, (byte)0x7b, (byte)0xda, (byte)0x18,
+        (byte)0xf1, (byte)0x20, (byte)0xf0, (byte)0xf1, (byte)0x6f, (byte)0x17,
+        (byte)0x86, (byte)0x80, (byte)0x17, (byte)0x0b, (byte)0xe8, (byte)0x61,
+        (byte)0xb1, (byte)0x98, (byte)0xee, (byte)0x60, (byte)0xdb, (byte)0x2f,
+        (byte)0x8f, (byte)0xce, (byte)0x35, (byte)0x55, (byte)0x0e, (byte)0x32,
+        (byte)0xed, (byte)0xca, (byte)0x01, (byte)0xcc, (byte)0xbd, (byte)0x63,
+        (byte)0x09, (byte)0xb6, (byte)0x33, (byte)0xfa, (byte)0xc9, (byte)0x14,
+        (byte)0x2c, (byte)0x01, (byte)0x41, (byte)0x07, (byte)0x50, (byte)0x76,
+        (byte)0xc5, (byte)0x59, (byte)0xba, (byte)0x08, (byte)0xa4, (byte)0x82,
+        (byte)0x19, (byte)0x29, (byte)0xb4, (byte)0xdc, (byte)0x0f, (byte)0xdd,
+        (byte)0x9f, (byte)0x31, (byte)0x40, (byte)0x8b, (byte)0x5f, (byte)0xdc,
+        (byte)0x85, (byte)0xae, (byte)0xc6, (byte)0xbc, (byte)0xf1, (byte)0x9b,
+        (byte)0x04, (byte)0xf3, (byte)0xba, (byte)0x7a, (byte)0x88, (byte)0xac,
+        (byte)0x6e, (byte)0x4a, (byte)0x3e, (byte)0x0d, (byte)0x99, (byte)0x76,
+        (byte)0x17, (byte)0x95, (byte)0xb2, (byte)0xc9, (byte)0xbf, (byte)0xf7,
+        (byte)0x3b, (byte)0xd5, (byte)0x33, (byte)0x3a, (byte)0xa9, (byte)0x8e,
+        (byte)0x18, (byte)0xa7, (byte)0xdc, (byte)0x4b, (byte)0xee, (byte)0xbd,
+        (byte)0xf9, (byte)0x04, (byte)0xe8, (byte)0x0e, (byte)0x7c, (byte)0x7b,
+        (byte)0xca, (byte)0x07, (byte)0x0a, (byte)0xe6, (byte)0x40, (byte)0x75,
+        (byte)0x8c, (byte)0xf0, (byte)0x6b, (byte)0xe4, (byte)0x66, (byte)0x48,
+        (byte)0xdf, (byte)0xf8, (byte)0xa5, (byte)0xce, (byte)0xeb, (byte)0x4c,
+        (byte)0x7d, (byte)0xa9, (byte)0x9a, (byte)0x1c, (byte)0x7c, (byte)0xde,
+        (byte)0xa1, (byte)0xd2, (byte)0x3f
+    };
+
     @Rule(order = Integer.MIN_VALUE)
     public TestRule testWatcher = TimedTestWatcher.create();
 
@@ -148,6 +344,12 @@ public class WolfCryptCipherTest {
 
             } catch (NoSuchAlgorithmException e) {
                 /* algorithm not enabled */
+            } catch (NoSuchPaddingException e) {
+                /* only RSA/ECB/NoPadding can fail here, when native wolfSSL
+                 * has no raw RSA primitive */
+                if (!supportedJCEAlgos[i].equals("RSA/ECB/NoPadding")) {
+                    throw e;
+                }
             }
         }
 
@@ -162,32 +364,25 @@ public class WolfCryptCipherTest {
         expectedBlockSizes.put("AES/ECB/PKCS5Padding", 16);
         expectedBlockSizes.put("AES/GCM/NoPadding", 16);
         expectedBlockSizes.put("AES/OFB/NoPadding", 16);
+        expectedBlockSizes.put("AES/XTS/NoPadding", 16);
+        expectedBlockSizes.put("AESWrap", 8);
+        expectedBlockSizes.put("AES/KW/NoPadding", 8);
+        expectedBlockSizes.put("AES/KW/PKCS5Padding", 8);
+        expectedBlockSizes.put("AES/CFB/NoPadding", 16);
+        expectedBlockSizes.put("AES/CFB8/NoPadding", 16);
+        expectedBlockSizes.put("AES/CFB1/NoPadding", 16);
         expectedBlockSizes.put("DESede/CBC/NoPadding", 8);
         expectedBlockSizes.put("RSA", 0);
         expectedBlockSizes.put("RSA/ECB/PKCS1Padding", 0);
+        expectedBlockSizes.put("RSA/ECB/NoPadding", 0);
 
         /* try to set up interop provider, if available */
-        p = Security.getProvider("SunJCE");
-        if (p != null) {
-            interopProvider = "SunJCE";
-        }
-        else {
-            /* Try Android providers if SunJCE not available */
-            p = Security.getProvider("AndroidOpenSSL");
-            if (p != null) {
-                interopProvider = "AndroidOpenSSL";
-            }
-            else {
-                p = Security.getProvider("BC");
-                if (p != null) {
-                    interopProvider = "BC";
-                }
-            }
-        }
+        interopProvider = Util.interopProvider();
 
         /* Generate RSA key pair once up front to reduce test execution time. */
         if (enabledJCEAlgos.contains("RSA") ||
-            enabledJCEAlgos.contains("RSA/ECB/PKCS1Padding")) {
+            enabledJCEAlgos.contains("RSA/ECB/PKCS1Padding") ||
+            enabledJCEAlgos.contains("RSA/ECB/NoPadding")) {
             try {
                 KeyPairGenerator keyGen =
                     KeyPairGenerator.getInstance("RSA");
@@ -198,6 +393,24 @@ public class WolfCryptCipherTest {
                  * error when they try to use the null key pair */
                 System.err.println("Failed to generate RSA key pair in " +
                     "@BeforeClass: " + e.getMessage());
+            }
+        }
+
+        /* Build the 'wrong' RSA private key once up front. */
+        if (enabledJCEAlgos.contains("RSA/ECB/PKCS1Padding")) {
+            try {
+                RSAPrivateCrtKeySpec spec = new RSAPrivateCrtKeySpec(
+                    WRONG_N, WRONG_E, WRONG_D, WRONG_P, WRONG_Q,
+                    WRONG_DP, WRONG_DQ, WRONG_QINV);
+
+                wrongRSAPrivateKey = KeyFactory.getInstance("RSA")
+                    .generatePrivate(spec);
+
+            } catch (Exception e) {
+                /* If key build fails, tests using wrongRSAPrivateKey will
+                 * fail with a clear NullPointerException. */
+                System.err.println("Failed to build wrong RSA private " +
+                    "key in @BeforeClass: " + e.getMessage());
             }
         }
     }
@@ -1117,6 +1330,79 @@ public class WolfCryptCipherTest {
     }
 
     @Test
+    public void testAesCbcPKCS5PaddingDecryptUpdateOutputSize()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               NoSuchPaddingException, InvalidKeyException,
+               IllegalBlockSizeException, InvalidAlgorithmParameterException,
+               BadPaddingException, ShortBufferException {
+
+        if (!enabledJCEAlgos.contains("AES/CBC/PKCS5Padding")) {
+            /* algorithm not enabled */
+            return;
+        }
+
+        Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding", jceProvider);
+        SecretKeySpec key = new SecretKeySpec(
+            new byte[Aes.KEY_SIZE_128], "AES");
+        IvParameterSpec iv = new IvParameterSpec(new byte[Aes.BLOCK_SIZE]);
+        byte[] plaintext = new byte[2 * Aes.BLOCK_SIZE];
+        byte[] out = new byte[3 * Aes.BLOCK_SIZE];
+        int n;
+
+        secureRandom.nextBytes(plaintext);
+        cipher.init(Cipher.ENCRYPT_MODE, key, iv);
+        byte[] ciphertext = cipher.doFinal(plaintext);
+
+        /* update() in decrypt mode holds back one block for the padding
+         * check, the output size check must not demand space for it */
+        cipher.init(Cipher.DECRYPT_MODE, key, iv);
+        n = cipher.update(ciphertext, 0, 9, out, 0);
+        assertEquals(0, n);
+        n = cipher.update(ciphertext, 9, 8, new byte[0], 0);
+        assertEquals(0, n);
+        n = cipher.update(ciphertext, 17, 15, out, 0);
+        assertEquals(Aes.BLOCK_SIZE, n);
+        n += cipher.doFinal(ciphertext, 32, ciphertext.length - 32, out, n);
+        assertEquals(plaintext.length, n);
+        assertArrayEquals(plaintext, Arrays.copyOf(out, n));
+    }
+
+    @Test
+    public void testAesCbcPKCS5PaddingEncryptUpdateOutputSize()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               NoSuchPaddingException, InvalidKeyException,
+               IllegalBlockSizeException, InvalidAlgorithmParameterException,
+               BadPaddingException, ShortBufferException {
+
+        if (!enabledJCEAlgos.contains("AES/CBC/PKCS5Padding")) {
+            return;
+        }
+
+        Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding", jceProvider);
+        SecretKeySpec key = new SecretKeySpec(
+            new byte[Aes.KEY_SIZE_128], "AES");
+        IvParameterSpec iv = new IvParameterSpec(new byte[Aes.BLOCK_SIZE]);
+        byte[] plaintext = new byte[20];
+        byte[] out = new byte[Aes.BLOCK_SIZE];
+        int n;
+
+        secureRandom.nextBytes(plaintext);
+        cipher.init(Cipher.ENCRYPT_MODE, key, iv);
+        byte[] expected = cipher.doFinal(plaintext);
+
+        /* update() never outputs the padding block, so a buffer holding the
+         * whole blocks available must be accepted */
+        cipher.init(Cipher.ENCRYPT_MODE, key, iv);
+        n = cipher.update(plaintext, 0, 10, out, 0);
+        assertEquals(0, n);
+        n = cipher.update(plaintext, 10, 10, out, 0);
+        assertEquals(Aes.BLOCK_SIZE, n);
+        assertArrayEquals(Arrays.copyOf(expected, Aes.BLOCK_SIZE), out);
+        assertArrayEquals(Arrays.copyOfRange(expected, Aes.BLOCK_SIZE,
+            expected.length), cipher.doFinal());
+    }
+
+    @Test
     public void testAesCbcPKCS5PaddingWithOddUpdateFail()
         throws NoSuchProviderException, NoSuchAlgorithmException,
                NoSuchPaddingException, InvalidKeyException,
@@ -1864,8 +2150,10 @@ public class WolfCryptCipherTest {
 
         for (int i = 0; i < aesGcmVectors.length; i++) {
 
-            /* skip AES-128 vector if not compiled in native library */
-            if ((i == 0) && (!FeatureDetect.Aes128Enabled())) {
+            /* skip AES-128 vector if not compiled in native library, or
+             * if using wolfCrypt FIPS since this vector uses 1-byte IV */
+            if ((i == 0) &&
+                (!FeatureDetect.Aes128Enabled() || Fips.enabled)) {
                 continue;
             }
 
@@ -1970,8 +2258,10 @@ public class WolfCryptCipherTest {
             GCMParameterSpec spec = new GCMParameterSpec(
                 (vTag.length * 8), aesGcmVectors[i].getIV());
 
-            /* skip AES-128 vector if not compiled in native library */
-            if ((i == 0) && (!FeatureDetect.Aes128Enabled())) {
+            /* skip AES-128 vector if not compiled in native library, or
+             * if using wolfCrypt FIPS since this vector uses 1-byte IV */
+            if ((i == 0) &&
+                (!FeatureDetect.Aes128Enabled() || Fips.enabled)) {
                 continue;
             }
 
@@ -2102,6 +2392,257 @@ public class WolfCryptCipherTest {
     }
 
     /*
+     * Test that many small update() calls match a single call. GCM buffers
+     * everything until doFinal(), so this drives buffer growth only.
+     */
+    @Test
+    public void testAesGcmChunkedUpdateMatchesSingle() throws Exception {
+
+        if (!enabledJCEAlgos.contains("AES/GCM/NoPadding") ||
+            !FeatureDetect.Aes256Enabled()) {
+            /* skip if AES-256-GCM is not enabled */
+            return;
+        }
+
+        byte[] keyBytes = new byte[32];
+        byte[] iv = new byte[12];
+        byte[] plaintext = new byte[4096];
+
+        for (int i = 0; i < keyBytes.length; i++) {
+            keyBytes[i] = (byte)i;
+        }
+        for (int i = 0; i < iv.length; i++) {
+            iv[i] = (byte)(0xB0 + i);
+        }
+        for (int i = 0; i < plaintext.length; i++) {
+            plaintext[i] = (byte)(i & 0xFF);
+        }
+
+        SecretKeySpec key = new SecretKeySpec(keyBytes, "AES");
+        GCMParameterSpec spec = new GCMParameterSpec(128, iv);
+
+        Cipher single = Cipher.getInstance("AES/GCM/NoPadding", jceProvider);
+        single.init(Cipher.ENCRYPT_MODE, key, spec);
+        byte[] expected = single.doFinal(plaintext);
+
+        /* Same plaintext, sent one byte per update() call */
+        Cipher chunked = Cipher.getInstance("AES/GCM/NoPadding", jceProvider);
+        chunked.init(Cipher.ENCRYPT_MODE, key, spec);
+        for (int i = 0; i < plaintext.length; i++) {
+            chunked.update(plaintext, i, 1);
+        }
+
+        assertArrayEquals("Chunked update should match single doFinal",
+            expected, chunked.doFinal());
+    }
+
+    /*
+     * Test reusing a Cipher after a message large enough that the internal
+     * buffer capacity is released rather than kept. Drives the release and
+     * regrow path, where a stale buffered length would corrupt the next
+     * message.
+     */
+    @Test
+    public void testAesGcmLargeThenSmallReusesCipher() throws Exception {
+
+        if (!enabledJCEAlgos.contains("AES/GCM/NoPadding") ||
+            !FeatureDetect.Aes256Enabled()) {
+            /* skip if AES-256-GCM is not enabled */
+            return;
+        }
+
+        /* Larger than the buffer capacity kept across operations */
+        byte[] large = new byte[256 * 1024];
+        byte[] small = new byte[64];
+        new Random(1234).nextBytes(large);
+        new Random(5678).nextBytes(small);
+
+        SecretKeySpec key = new SecretKeySpec(new byte[32], "AES");
+        byte[] iv = new byte[12];
+
+        Cipher c = Cipher.getInstance("AES/GCM/NoPadding", jceProvider);
+
+        /* Large message fed in chunks, so capacity grows well past the
+         * retention limit */
+        c.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(128, iv));
+        for (int i = 0; i < large.length; i += 4096) {
+            c.update(large, i, Math.min(4096, large.length - i));
+        }
+        byte[] largeCipher = c.doFinal();
+
+        /* Same instance, smaller message with a different IV */
+        iv[0] = (byte)0x01;
+        c.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(128, iv));
+        byte[] smallCipher = c.doFinal(small);
+
+        /* Both must match a fresh Cipher doing the same work */
+        Cipher refLarge = Cipher.getInstance("AES/GCM/NoPadding", jceProvider);
+        byte[] iv0 = new byte[12];
+        refLarge.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(128, iv0));
+        assertArrayEquals("Large message should match fresh Cipher",
+            refLarge.doFinal(large), largeCipher);
+
+        Cipher refSmall = Cipher.getInstance("AES/GCM/NoPadding", jceProvider);
+        refSmall.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(128, iv));
+        assertArrayEquals("Reused Cipher should match fresh Cipher",
+            refSmall.doFinal(small), smallCipher);
+
+        /* Round trip the reused instance output */
+        Cipher dec = Cipher.getInstance("AES/GCM/NoPadding", jceProvider);
+        dec.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, iv));
+        assertArrayEquals("Reused Cipher output should decrypt",
+            small, dec.doFinal(smallCipher));
+    }
+
+    /*
+     * Test CBC round trips with non block aligned update() sizes. Unlike
+     * GCM, CBC drains the buffer each call, so this drives the grow then
+     * partial consume path that shifts leftover bytes to the front.
+     */
+    @Test
+    public void testAesCbcUnalignedChunkedUpdateRoundTrip()
+        throws Exception {
+
+        if (!enabledJCEAlgos.contains("AES/CBC/NoPadding") ||
+            !enabledJCEAlgos.contains("AES/CBC/PKCS5Padding")) {
+            /* skip if AES-CBC is not enabled */
+            return;
+        }
+
+        /* Sizes that leave a partial block buffered across most calls */
+        int[] chunkSizes = { 1, 3, 7, 13, 31, 127, 5, 999, 17 };
+        int[] inputSizes = { 4096, 64 * 1024, 300 * 1024 };
+        String[] transforms =
+            { "AES/CBC/NoPadding", "AES/CBC/PKCS5Padding" };
+
+        SecretKeySpec key = new SecretKeySpec(new byte[16], "AES");
+        IvParameterSpec iv = new IvParameterSpec(new byte[16]);
+
+        for (String transform : transforms) {
+            for (int size : inputSizes) {
+
+                byte[] plaintext = new byte[size];
+                new Random(size).nextBytes(plaintext);
+
+                Cipher enc = Cipher.getInstance(transform, jceProvider);
+                enc.init(Cipher.ENCRYPT_MODE, key, iv);
+                byte[] expected = enc.doFinal(plaintext);
+
+                /* Encrypt again, feeding rotating unaligned chunk sizes */
+                enc.init(Cipher.ENCRYPT_MODE, key, iv);
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                int offset = 0;
+                int idx = 0;
+                while (offset < plaintext.length) {
+                    int n = chunkSizes[idx % chunkSizes.length];
+                    idx++;
+                    if (n > (plaintext.length - offset)) {
+                        n = plaintext.length - offset;
+                    }
+                    byte[] part = enc.update(plaintext, offset, n);
+                    if (part != null) {
+                        out.write(part);
+                    }
+                    offset += n;
+                }
+                out.write(enc.doFinal());
+                byte[] chunkedCipher = out.toByteArray();
+
+                assertArrayEquals(transform + " chunked encrypt at " + size +
+                    " should match single doFinal", expected, chunkedCipher);
+
+                /* Decrypt the same way and confirm the round trip */
+                Cipher dec = Cipher.getInstance(transform, jceProvider);
+                dec.init(Cipher.DECRYPT_MODE, key, iv);
+                ByteArrayOutputStream plain = new ByteArrayOutputStream();
+                offset = 0;
+                idx = 0;
+                while (offset < chunkedCipher.length) {
+                    int n = chunkSizes[idx % chunkSizes.length];
+                    idx++;
+                    if (n > (chunkedCipher.length - offset)) {
+                        n = chunkedCipher.length - offset;
+                    }
+                    byte[] part = dec.update(chunkedCipher, offset, n);
+                    if (part != null) {
+                        plain.write(part);
+                    }
+                    offset += n;
+                }
+                plain.write(dec.doFinal());
+
+                assertArrayEquals(transform + " chunked decrypt at " + size +
+                    " should recover plaintext", plaintext,
+                    plain.toByteArray());
+            }
+        }
+    }
+
+    /*
+     * Test that AAD supplied over many updateAAD() calls produces the same
+     * result as a single call. Guards the incremental AAD accumulator.
+     */
+    @Test
+    public void testAesGcmChunkedAADMatchesSingle()
+        throws NoSuchAlgorithmException, InvalidKeyException,
+               IllegalBlockSizeException, NoSuchProviderException,
+               InvalidAlgorithmParameterException, BadPaddingException,
+               NoSuchPaddingException {
+
+        if (!enabledJCEAlgos.contains("AES/GCM/NoPadding") ||
+            !FeatureDetect.Aes256Enabled()) {
+            /* skip if AES-256-GCM is not enabled */
+            return;
+        }
+
+        byte[] keyBytes = new byte[32];
+        byte[] iv = new byte[12];
+        byte[] aad = new byte[257];
+        byte[] plaintext = new byte[64];
+        for (int i = 0; i < keyBytes.length; i++) {
+            keyBytes[i] = (byte)i;
+        }
+        for (int i = 0; i < iv.length; i++) {
+            iv[i] = (byte)(0xA0 + i);
+        }
+        for (int i = 0; i < aad.length; i++) {
+            aad[i] = (byte)(i & 0xFF);
+        }
+        for (int i = 0; i < plaintext.length; i++) {
+            plaintext[i] = (byte)(0x5A ^ i);
+        }
+
+        SecretKeySpec key = new SecretKeySpec(keyBytes, "AES");
+        GCMParameterSpec spec = new GCMParameterSpec(128, iv);
+
+        /* Reference, AAD supplied in a single call */
+        Cipher c1 = Cipher.getInstance("AES/GCM/NoPadding", jceProvider);
+        c1.init(Cipher.ENCRYPT_MODE, key, spec);
+        c1.updateAAD(aad);
+        byte[] single = c1.doFinal(plaintext);
+
+        /* AAD supplied one byte per call */
+        Cipher c2 = Cipher.getInstance("AES/GCM/NoPadding", jceProvider);
+        c2.init(Cipher.ENCRYPT_MODE, key, spec);
+        for (int i = 0; i < aad.length; i++) {
+            c2.updateAAD(aad, i, 1);
+        }
+        byte[] chunked = c2.doFinal(plaintext);
+
+        assertArrayEquals(
+            "Chunked AAD must match single-call AAD", single, chunked);
+
+        /* Round trip decrypt with AAD split into 7-byte chunks */
+        Cipher dec = Cipher.getInstance("AES/GCM/NoPadding", jceProvider);
+        dec.init(Cipher.DECRYPT_MODE, key, spec);
+        for (int i = 0; i < aad.length; i += 7) {
+            dec.updateAAD(aad, i, Math.min(7, aad.length - i));
+        }
+        byte[] recovered = dec.doFinal(chunked);
+        assertArrayEquals(plaintext, recovered);
+    }
+
+    /*
      * Test Cipher("AES/GCM/NoPadding") to make sure updateAAD() correctly
      * throws an exception when called after a call to update or doFinal.
      */
@@ -2133,7 +2674,8 @@ public class WolfCryptCipherTest {
 
         /* Try to pick a vector based on what is compiled in natively,
          * doesn't matter too much which vector we get */
-        if (FeatureDetect.Aes128Enabled()) {
+        if (FeatureDetect.Aes128Enabled() && !Fips.enabled) {
+            /* skipped when using wolfCrypt FIPS, vector has 1-byte IV */
             vect = aesGcmVectors[0];
         }
         else if (FeatureDetect.Aes192Enabled() && !Fips.enabled) {
@@ -2238,7 +2780,8 @@ public class WolfCryptCipherTest {
 
         /* Try to pick a vector based on what is compiled in natively,
          * doesn't matter too much which vector we get */
-        if (FeatureDetect.Aes128Enabled()) {
+        if (FeatureDetect.Aes128Enabled() && !Fips.enabled) {
+            /* skipped when using wolfCrypt FIPS, vector has 1-byte IV */
             vect = aesGcmVectors[0];
         }
         else if (FeatureDetect.Aes192Enabled() && !Fips.enabled) {
@@ -2338,8 +2881,10 @@ public class WolfCryptCipherTest {
 
         for (int i = 0; i < aesGcmVectors.length; i++) {
 
-            /* skip AES-128 vector if not compiled in native library */
-            if ((i == 0) && (!FeatureDetect.Aes128Enabled())) {
+            /* skip AES-128 vector if not compiled in native library, or
+             * if using wolfCrypt FIPS since this vector uses 1-byte IV */
+            if ((i == 0) &&
+                (!FeatureDetect.Aes128Enabled() || Fips.enabled)) {
                 continue;
             }
 
@@ -2438,7 +2983,83 @@ public class WolfCryptCipherTest {
         assertEquals("Output size for zero-length input should be tag length",
             TAG_LENGTH_BYTES, cipher.getOutputSize(0));
 
-        /* Test ENCRYPT with small input, re-init to reset state */
+        /* Test ENCRYPT with small input. Each encrypt re-init needs a
+         * fresh IV, same key and IV is rejected */
+        iv[0] = (byte) 0x03;
+        spec = new GCMParameterSpec(TAG_LENGTH_BYTES * 8, iv);
+        cipher.init(Cipher.ENCRYPT_MODE, key, spec);
+        assertEquals("Output size should be input length plus tag length",
+            10 + TAG_LENGTH_BYTES, cipher.getOutputSize(10));
+
+        /* Test ENCRYPT with block boundary input */
+        iv[0] = (byte) 0x04;
+        spec = new GCMParameterSpec(TAG_LENGTH_BYTES * 8, iv);
+        cipher.init(Cipher.ENCRYPT_MODE, key, spec);
+        assertEquals("Output size should be input length plus tag length " +
+            "at block boundary", 16 + TAG_LENGTH_BYTES,
+            cipher.getOutputSize(16));
+
+        /* Test DECRYPT with tag included (no IV reuse restriction) */
+        cipher.init(Cipher.DECRYPT_MODE, key, spec);
+        assertEquals("Output size for decryption should be input length " +
+            "minus tag length", 10,
+            cipher.getOutputSize(10 + TAG_LENGTH_BYTES));
+
+        /* Test ENCRYPT after partial update */
+        byte[] partialInput = new byte[5];
+        iv[0] = (byte) 0x05;
+        spec = new GCMParameterSpec(TAG_LENGTH_BYTES * 8, iv);
+        cipher.init(Cipher.ENCRYPT_MODE, key, spec);
+        cipher.update(partialInput); /* Process some data */
+        assertEquals("Output size after update should account for remaining " +
+            "input plus tag", 16 + TAG_LENGTH_BYTES, cipher.getOutputSize(11));
+
+        /* Test getOutputSize() before initialization, expect exception */
+        Cipher uninitializedCipher = Cipher.getInstance("AES/GCM/NoPadding");
+        try {
+            uninitializedCipher.getOutputSize(10);
+            fail("Expected IllegalStateException for uninitialized cipher");
+        } catch (IllegalStateException e) {
+            /* Expected exception */
+        }
+    }
+
+    /**
+     * Test Cipher("AES/CCM/NoPadding") getOutputSize() method for various
+     * use cases. AES-CCM appends the auth tag on encryption and strips it on
+     * decryption (same as AES-GCM), so getOutputSize() must account for tag
+     * in both directions.
+     */
+    @Test
+    public void testAesCcmGetOutputSize() throws Exception {
+
+        if (!enabledJCEAlgos.contains("AES/CCM/NoPadding")) {
+            /* skip if AES-CCM is not enabled */
+            return;
+        }
+
+        final int TAG_LENGTH_BYTES = 16;  /* Default tag length */
+        final int KEY_LENGTH_BYTES = 16;  /* 128-bit AES key */
+        final int NONCE_LENGTH_BYTES = 12;
+
+        /* Fill key and nonce with non-zero values */
+        byte[] keyBytes = new byte[KEY_LENGTH_BYTES];
+        java.util.Arrays.fill(keyBytes, (byte) 0x01);
+        SecretKeySpec key = new SecretKeySpec(keyBytes, "AES");
+
+        byte[] nonce = new byte[NONCE_LENGTH_BYTES];
+        java.util.Arrays.fill(nonce, (byte) 0x02);
+        GCMParameterSpec spec = new GCMParameterSpec(TAG_LENGTH_BYTES * 8,
+            nonce);
+
+        Cipher cipher = Cipher.getInstance("AES/CCM/NoPadding", jceProvider);
+
+        /* Test ENCRYPT with zero-length input */
+        cipher.init(Cipher.ENCRYPT_MODE, key, spec);
+        assertEquals("Output size for zero-length input should be tag length",
+            TAG_LENGTH_BYTES, cipher.getOutputSize(0));
+
+        /* Test ENCRYPT with small input */
         cipher.init(Cipher.ENCRYPT_MODE, key, spec);
         assertEquals("Output size should be input length plus tag length",
             10 + TAG_LENGTH_BYTES, cipher.getOutputSize(10));
@@ -2462,8 +3083,24 @@ public class WolfCryptCipherTest {
         assertEquals("Output size after update should account for remaining " +
             "input plus tag", 16 + TAG_LENGTH_BYTES, cipher.getOutputSize(11));
 
+        /* Test with a non-default (64-bit) tag length to confirm the tag
+         * accounting uses the requested tag size in both directions */
+        final int SHORT_TAG_BYTES = 8;
+        GCMParameterSpec shortTagSpec =
+            new GCMParameterSpec(SHORT_TAG_BYTES * 8, nonce);
+
+        cipher.init(Cipher.ENCRYPT_MODE, key, shortTagSpec);
+        assertEquals("Output size should be input length plus 8-byte tag",
+            10 + SHORT_TAG_BYTES, cipher.getOutputSize(10));
+
+        cipher.init(Cipher.DECRYPT_MODE, key, shortTagSpec);
+        assertEquals("Output size for decryption should be input length " +
+            "minus 8-byte tag", 10,
+            cipher.getOutputSize(10 + SHORT_TAG_BYTES));
+
         /* Test getOutputSize() before initialization, expect exception */
-        Cipher uninitializedCipher = Cipher.getInstance("AES/GCM/NoPadding");
+        Cipher uninitializedCipher =
+            Cipher.getInstance("AES/CCM/NoPadding", jceProvider);
         try {
             uninitializedCipher.getOutputSize(10);
             fail("Expected IllegalStateException for uninitialized cipher");
@@ -2581,6 +3218,69 @@ public class WolfCryptCipherTest {
             /* Expected */
             assertTrue("Exception message should mention authentication",
                 e.getMessage().contains("Authentication check fail"));
+        } catch (Exception e) {
+            fail("Expected AEADBadTagException but got: " +
+                e.getClass().getSimpleName() + " - " + e.getMessage());
+        }
+    }
+
+    /**
+     * AES-CCM decrypt failure should throw AEADBadTagException.
+     */
+    @Test
+    public void testAesCcmBadTagExceptionRegression()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               NoSuchPaddingException, InvalidKeyException,
+               IllegalBlockSizeException, InvalidAlgorithmParameterException,
+               BadPaddingException {
+
+        if (!enabledJCEAlgos.contains("AES/CCM/NoPadding")) {
+            /* skip if AES-CCM is not enabled */
+            return;
+        }
+
+        byte[] key = new byte[] {
+            (byte)0x2b, (byte)0x7e, (byte)0x15, (byte)0x16,
+            (byte)0x28, (byte)0xae, (byte)0xd2, (byte)0xa6,
+            (byte)0xab, (byte)0xf7, (byte)0x15, (byte)0x88,
+            (byte)0x09, (byte)0xcf, (byte)0x4f, (byte)0x3c
+        };
+
+        byte[] nonce = new byte[] {
+            (byte)0x00, (byte)0x01, (byte)0x02, (byte)0x03,
+            (byte)0x04, (byte)0x05, (byte)0x06, (byte)0x07,
+            (byte)0x08, (byte)0x09, (byte)0x0a, (byte)0x0b
+        };
+
+        byte[] plaintext = new byte[] {
+            (byte)0x48, (byte)0x65, (byte)0x6c, (byte)0x6c,
+            (byte)0x6f, (byte)0x20, (byte)0x57, (byte)0x6f,
+            (byte)0x72, (byte)0x6c, (byte)0x64, (byte)0x21
+        };
+
+        Cipher cipher = Cipher.getInstance("AES/CCM/NoPadding", jceProvider);
+        SecretKeySpec keySpec = new SecretKeySpec(key, "AES");
+        GCMParameterSpec ccmSpec = new GCMParameterSpec(128, nonce);
+
+        /* First encrypt to get valid ciphertext */
+        cipher.init(Cipher.ENCRYPT_MODE, keySpec, ccmSpec);
+        byte[] ciphertext = cipher.doFinal(plaintext);
+
+        /* Corrupt the authentication tag (last 16 bytes) */
+        byte[] corruptedCiphertext = ciphertext.clone();
+        int tagStart = corruptedCiphertext.length - 16;
+        for (int i = tagStart; i < corruptedCiphertext.length; i++) {
+            corruptedCiphertext[i] = (byte)0xFF;
+        }
+
+        /* Attempt to decrypt with corrupted tag, should throw
+         * AEADBadTagException */
+        cipher.init(Cipher.DECRYPT_MODE, keySpec, ccmSpec);
+        try {
+            cipher.doFinal(corruptedCiphertext);
+            fail("Expected AEADBadTagException for corrupted CCM tag");
+        } catch (AEADBadTagException e) {
+            /* Expected */
         } catch (Exception e) {
             fail("Expected AEADBadTagException but got: " +
                 e.getClass().getSimpleName() + " - " + e.getMessage());
@@ -3410,6 +4110,583 @@ public class WolfCryptCipherTest {
         }
     }
 
+    /* NIST SP 800-38A Appendix F.3 AES-CFB test vectors */
+    private static final byte[] CFB_KEY_128 = {
+        (byte)0x2b, (byte)0x7e, (byte)0x15, (byte)0x16, (byte)0x28, (byte)0xae,
+        (byte)0xd2, (byte)0xa6, (byte)0xab, (byte)0xf7, (byte)0x15, (byte)0x88,
+        (byte)0x09, (byte)0xcf, (byte)0x4f, (byte)0x3c
+    };
+    private static final byte[] CFB_KEY_192 = {
+        (byte)0x8e, (byte)0x73, (byte)0xb0, (byte)0xf7, (byte)0xda, (byte)0x0e,
+        (byte)0x64, (byte)0x52, (byte)0xc8, (byte)0x10, (byte)0xf3, (byte)0x2b,
+        (byte)0x80, (byte)0x90, (byte)0x79, (byte)0xe5, (byte)0x62, (byte)0xf8,
+        (byte)0xea, (byte)0xd2, (byte)0x52, (byte)0x2c, (byte)0x6b, (byte)0x7b
+    };
+    private static final byte[] CFB_KEY_256 = {
+        (byte)0x60, (byte)0x3d, (byte)0xeb, (byte)0x10, (byte)0x15, (byte)0xca,
+        (byte)0x71, (byte)0xbe, (byte)0x2b, (byte)0x73, (byte)0xae, (byte)0xf0,
+        (byte)0x85, (byte)0x7d, (byte)0x77, (byte)0x81, (byte)0x1f, (byte)0x35,
+        (byte)0x2c, (byte)0x07, (byte)0x3b, (byte)0x61, (byte)0x08, (byte)0xd7,
+        (byte)0x2d, (byte)0x98, (byte)0x10, (byte)0xa3, (byte)0x09, (byte)0x14,
+        (byte)0xdf, (byte)0xf4
+    };
+    private static final byte[] CFB_IV = {
+        (byte)0x00, (byte)0x01, (byte)0x02, (byte)0x03, (byte)0x04, (byte)0x05,
+        (byte)0x06, (byte)0x07, (byte)0x08, (byte)0x09, (byte)0x0a, (byte)0x0b,
+        (byte)0x0c, (byte)0x0d, (byte)0x0e, (byte)0x0f
+    };
+    private static final byte[] CFB128_PT = {
+        (byte)0x6b, (byte)0xc1, (byte)0xbe, (byte)0xe2, (byte)0x2e, (byte)0x40,
+        (byte)0x9f, (byte)0x96, (byte)0xe9, (byte)0x3d, (byte)0x7e, (byte)0x11,
+        (byte)0x73, (byte)0x93, (byte)0x17, (byte)0x2a, (byte)0xae, (byte)0x2d,
+        (byte)0x8a, (byte)0x57, (byte)0x1e, (byte)0x03, (byte)0xac, (byte)0x9c,
+        (byte)0x9e, (byte)0xb7, (byte)0x6f, (byte)0xac, (byte)0x45, (byte)0xaf,
+        (byte)0x8e, (byte)0x51, (byte)0x30, (byte)0xc8, (byte)0x1c, (byte)0x46,
+        (byte)0xa3, (byte)0x5c, (byte)0xe4, (byte)0x11, (byte)0xe5, (byte)0xfb,
+        (byte)0xc1, (byte)0x19, (byte)0x1a, (byte)0x0a, (byte)0x52, (byte)0xef,
+        (byte)0xf6, (byte)0x9f, (byte)0x24, (byte)0x45, (byte)0xdf, (byte)0x4f,
+        (byte)0x9b, (byte)0x17, (byte)0xad, (byte)0x2b, (byte)0x41, (byte)0x7b,
+        (byte)0xe6, (byte)0x6c, (byte)0x37, (byte)0x10
+    };
+    private static final byte[] CFB128_CT_128 = {
+        (byte)0x3b, (byte)0x3f, (byte)0xd9, (byte)0x2e, (byte)0xb7, (byte)0x2d,
+        (byte)0xad, (byte)0x20, (byte)0x33, (byte)0x34, (byte)0x49, (byte)0xf8,
+        (byte)0xe8, (byte)0x3c, (byte)0xfb, (byte)0x4a, (byte)0xc8, (byte)0xa6,
+        (byte)0x45, (byte)0x37, (byte)0xa0, (byte)0xb3, (byte)0xa9, (byte)0x3f,
+        (byte)0xcd, (byte)0xe3, (byte)0xcd, (byte)0xad, (byte)0x9f, (byte)0x1c,
+        (byte)0xe5, (byte)0x8b, (byte)0x26, (byte)0x75, (byte)0x1f, (byte)0x67,
+        (byte)0xa3, (byte)0xcb, (byte)0xb1, (byte)0x40, (byte)0xb1, (byte)0x80,
+        (byte)0x8c, (byte)0xf1, (byte)0x87, (byte)0xa4, (byte)0xf4, (byte)0xdf,
+        (byte)0xc0, (byte)0x4b, (byte)0x05, (byte)0x35, (byte)0x7c, (byte)0x5d,
+        (byte)0x1c, (byte)0x0e, (byte)0xea, (byte)0xc4, (byte)0xc6, (byte)0x6f,
+        (byte)0x9f, (byte)0xf7, (byte)0xf2, (byte)0xe6
+    };
+    private static final byte[] CFB128_CT_192 = {
+        (byte)0xcd, (byte)0xc8, (byte)0x0d, (byte)0x6f, (byte)0xdd, (byte)0xf1,
+        (byte)0x8c, (byte)0xab, (byte)0x34, (byte)0xc2, (byte)0x59, (byte)0x09,
+        (byte)0xc9, (byte)0x9a, (byte)0x41, (byte)0x74, (byte)0x67, (byte)0xce,
+        (byte)0x7f, (byte)0x7f, (byte)0x81, (byte)0x17, (byte)0x36, (byte)0x21,
+        (byte)0x96, (byte)0x1a, (byte)0x2b, (byte)0x70, (byte)0x17, (byte)0x1d,
+        (byte)0x3d, (byte)0x7a, (byte)0x2e, (byte)0x1e, (byte)0x8a, (byte)0x1d,
+        (byte)0xd5, (byte)0x9b, (byte)0x88, (byte)0xb1, (byte)0xc8, (byte)0xe6,
+        (byte)0x0f, (byte)0xed, (byte)0x1e, (byte)0xfa, (byte)0xc4, (byte)0xc9,
+        (byte)0xc0, (byte)0x5f, (byte)0x9f, (byte)0x9c, (byte)0xa9, (byte)0x83,
+        (byte)0x4f, (byte)0xa0, (byte)0x42, (byte)0xae, (byte)0x8f, (byte)0xba,
+        (byte)0x58, (byte)0x4b, (byte)0x09, (byte)0xff
+    };
+    private static final byte[] CFB128_CT_256 = {
+        (byte)0xdc, (byte)0x7e, (byte)0x84, (byte)0xbf, (byte)0xda, (byte)0x79,
+        (byte)0x16, (byte)0x4b, (byte)0x7e, (byte)0xcd, (byte)0x84, (byte)0x86,
+        (byte)0x98, (byte)0x5d, (byte)0x38, (byte)0x60, (byte)0x39, (byte)0xff,
+        (byte)0xed, (byte)0x14, (byte)0x3b, (byte)0x28, (byte)0xb1, (byte)0xc8,
+        (byte)0x32, (byte)0x11, (byte)0x3c, (byte)0x63, (byte)0x31, (byte)0xe5,
+        (byte)0x40, (byte)0x7b, (byte)0xdf, (byte)0x10, (byte)0x13, (byte)0x24,
+        (byte)0x15, (byte)0xe5, (byte)0x4b, (byte)0x92, (byte)0xa1, (byte)0x3e,
+        (byte)0xd0, (byte)0xa8, (byte)0x26, (byte)0x7a, (byte)0xe2, (byte)0xf9,
+        (byte)0x75, (byte)0xa3, (byte)0x85, (byte)0x74, (byte)0x1a, (byte)0xb9,
+        (byte)0xce, (byte)0xf8, (byte)0x20, (byte)0x31, (byte)0x62, (byte)0x3d,
+        (byte)0x55, (byte)0xb1, (byte)0xe4, (byte)0x71
+    };
+    private static final byte[] CFB8_PT = {
+        (byte)0x6b, (byte)0xc1, (byte)0xbe, (byte)0xe2, (byte)0x2e, (byte)0x40,
+        (byte)0x9f, (byte)0x96, (byte)0xe9, (byte)0x3d, (byte)0x7e, (byte)0x11,
+        (byte)0x73, (byte)0x93, (byte)0x17, (byte)0x2a, (byte)0xae, (byte)0x2d
+    };
+    private static final byte[] CFB8_CT_128 = {
+        (byte)0x3b, (byte)0x79, (byte)0x42, (byte)0x4c, (byte)0x9c, (byte)0x0d,
+        (byte)0xd4, (byte)0x36, (byte)0xba, (byte)0xce, (byte)0x9e, (byte)0x0e,
+        (byte)0xd4, (byte)0x58, (byte)0x6a, (byte)0x4f, (byte)0x32, (byte)0xb9
+    };
+    private static final byte[] CFB8_CT_192 = {
+        (byte)0xcd, (byte)0xa2, (byte)0x52, (byte)0x1e, (byte)0xf0, (byte)0xa9,
+        (byte)0x05, (byte)0xca, (byte)0x44, (byte)0xcd, (byte)0x05, (byte)0x7c,
+        (byte)0xbf, (byte)0x0d, (byte)0x47, (byte)0xa0, (byte)0x67, (byte)0x8a
+    };
+    private static final byte[] CFB8_CT_256 = {
+        (byte)0xdc, (byte)0x1f, (byte)0x1a, (byte)0x85, (byte)0x20, (byte)0xa6,
+        (byte)0x4d, (byte)0xb5, (byte)0x5f, (byte)0xcc, (byte)0x8a, (byte)0xc5,
+        (byte)0x54, (byte)0x84, (byte)0x4e, (byte)0x88, (byte)0x97, (byte)0x00
+    };
+    /* CFB1 vectors are 16 bits, processed as 2 bytes MSB first */
+    private static final byte[] CFB1_PT = {
+        (byte)0x6b, (byte)0xc1
+    };
+    private static final byte[] CFB1_CT_128 = {
+        (byte)0x68, (byte)0xb3
+    };
+    private static final byte[] CFB1_CT_192 = {
+        (byte)0x93, (byte)0x59
+    };
+    private static final byte[] CFB1_CT_256 = {
+        (byte)0x90, (byte)0x29
+    };
+
+    /* Run one KAT encrypt/decrypt through the given transform */
+    private void runCfbKat(String transform, byte[] key, byte[] pt,
+        byte[] expectedCt) throws Exception {
+
+        SecretKeySpec keySpec = new SecretKeySpec(key, "AES");
+        IvParameterSpec ivSpec = new IvParameterSpec(CFB_IV);
+
+        Cipher cipher = Cipher.getInstance(transform, jceProvider);
+
+        cipher.init(Cipher.ENCRYPT_MODE, keySpec, ivSpec);
+        byte[] ciphertext = cipher.doFinal(pt);
+        assertArrayEquals(transform + " encrypt KAT failed, key size " +
+            key.length, expectedCt, ciphertext);
+
+        cipher.init(Cipher.DECRYPT_MODE, keySpec, ivSpec);
+        byte[] decrypted = cipher.doFinal(ciphertext);
+        assertArrayEquals(transform + " decrypt KAT failed, key size " +
+            key.length, pt, decrypted);
+    }
+
+    @Test
+    public void testAesCfbNoPadding() throws Exception {
+
+        if (!enabledJCEAlgos.contains("AES/CFB/NoPadding")) {
+            /* algorithm not enabled */
+            return;
+        }
+
+        runCfbKat("AES/CFB/NoPadding", CFB_KEY_128, CFB128_PT,
+            CFB128_CT_128);
+        runCfbKat("AES/CFB/NoPadding", CFB_KEY_192, CFB128_PT,
+            CFB128_CT_192);
+        runCfbKat("AES/CFB/NoPadding", CFB_KEY_256, CFB128_PT,
+            CFB128_CT_256);
+
+        /* AES/CFB128 is an alias for AES/CFB */
+        runCfbKat("AES/CFB128/NoPadding", CFB_KEY_128, CFB128_PT,
+            CFB128_CT_128);
+    }
+
+    @Test
+    public void testAesCfb8NoPadding() throws Exception {
+
+        if (!enabledJCEAlgos.contains("AES/CFB8/NoPadding")) {
+            /* algorithm not enabled */
+            return;
+        }
+
+        runCfbKat("AES/CFB8/NoPadding", CFB_KEY_128, CFB8_PT,
+            CFB8_CT_128);
+        runCfbKat("AES/CFB8/NoPadding", CFB_KEY_192, CFB8_PT,
+            CFB8_CT_192);
+        runCfbKat("AES/CFB8/NoPadding", CFB_KEY_256, CFB8_PT,
+            CFB8_CT_256);
+    }
+
+    @Test
+    public void testAesCfb1NoPadding() throws Exception {
+
+        if (!enabledJCEAlgos.contains("AES/CFB1/NoPadding")) {
+            /* algorithm not enabled */
+            return;
+        }
+
+        runCfbKat("AES/CFB1/NoPadding", CFB_KEY_128, CFB1_PT,
+            CFB1_CT_128);
+        runCfbKat("AES/CFB1/NoPadding", CFB_KEY_192, CFB1_PT,
+            CFB1_CT_192);
+        runCfbKat("AES/CFB1/NoPadding", CFB_KEY_256, CFB1_PT,
+            CFB1_CT_256);
+    }
+
+    @Test
+    public void testAesCfbNoPaddingWithUpdate() throws Exception {
+
+        String[] transforms = {"AES/CFB/NoPadding", "AES/CFB8/NoPadding",
+            "AES/CFB1/NoPadding"};
+        byte[][] plaintexts = {CFB128_PT, CFB8_PT, CFB1_PT};
+        byte[][] ciphertexts = {CFB128_CT_128, CFB8_CT_128, CFB1_CT_128};
+        SecretKeySpec keySpec = new SecretKeySpec(CFB_KEY_128, "AES");
+        IvParameterSpec ivSpec = new IvParameterSpec(CFB_IV);
+        int[] chunkSizes = {1, 3, 7, 16, 21};
+
+        for (int t = 0; t < transforms.length; t++) {
+            if (!enabledJCEAlgos.contains(transforms[t])) {
+                continue;
+            }
+            byte[] pt = plaintexts[t];
+            byte[] ct = ciphertexts[t];
+
+            for (int chunkSize : chunkSizes) {
+                Cipher cipher = Cipher.getInstance(transforms[t], jceProvider);
+
+                cipher.init(Cipher.ENCRYPT_MODE, keySpec, ivSpec);
+                assertArrayEquals(transforms[t] + " chunked encrypt, chunk " +
+                    "size " + chunkSize, ct,
+                    updateInChunks(cipher, pt, chunkSize));
+
+                cipher.init(Cipher.DECRYPT_MODE, keySpec, ivSpec);
+                assertArrayEquals(transforms[t] + " chunked decrypt, chunk " +
+                    "size " + chunkSize, pt,
+                    updateInChunks(cipher, ct, chunkSize));
+            }
+        }
+    }
+
+    /* Pass input through update() in chunkSize pieces, then doFinal() */
+    private static byte[] updateInChunks(Cipher cipher, byte[] in,
+        int chunkSize) throws Exception {
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+
+        for (int i = 0; i < in.length; i += chunkSize) {
+            byte[] part = cipher.update(in, i,
+                Math.min(chunkSize, in.length - i));
+            if (part != null) {
+                out.write(part);
+            }
+        }
+        byte[] fin = cipher.doFinal();
+        if (fin != null) {
+            out.write(fin);
+        }
+
+        return out.toByteArray();
+    }
+
+    @Test
+    public void testAesCfbStreaming() throws Exception {
+
+        String[] transforms = {"AES/CFB/NoPadding", "AES/CFB8/NoPadding",
+            "AES/CFB1/NoPadding"};
+
+        /* Test with various data sizes (not block aligned) */
+        int[] dataSizes = {1, 7, 15, 17, 31, 33, 63, 65};
+
+        for (String transform : transforms) {
+            if (!enabledJCEAlgos.contains(transform)) {
+                /* algorithm not enabled */
+                continue;
+            }
+
+            for (int size : dataSizes) {
+                byte[] plaintext = new byte[size];
+                secureRandom.nextBytes(plaintext);
+
+                Cipher cipher = Cipher.getInstance(transform, jceProvider);
+                SecretKeySpec keySpec = new SecretKeySpec(CFB_KEY_128, "AES");
+                IvParameterSpec ivSpec = new IvParameterSpec(CFB_IV);
+
+                /* Encrypt */
+                cipher.init(Cipher.ENCRYPT_MODE, keySpec, ivSpec);
+                byte[] ciphertext = cipher.doFinal(plaintext);
+                assertEquals("Ciphertext length mismatch", size,
+                    ciphertext.length);
+
+                /* Decrypt */
+                cipher.init(Cipher.DECRYPT_MODE, keySpec, ivSpec);
+                byte[] decrypted = cipher.doFinal(ciphertext);
+
+                assertArrayEquals(transform + " failed for size " + size,
+                    plaintext, decrypted);
+            }
+        }
+    }
+
+    @Test
+    public void testAesCfbUpdateShortBufferKeepsState() throws Exception {
+
+        String[] transforms = {"AES/CFB/NoPadding", "AES/CFB8/NoPadding",
+            "AES/CFB1/NoPadding"};
+        byte[] plaintext = new byte[20];
+        secureRandom.nextBytes(plaintext);
+        SecretKeySpec keySpec = new SecretKeySpec(CFB_KEY_128, "AES");
+        IvParameterSpec ivSpec = new IvParameterSpec(CFB_IV);
+
+        for (String transform : transforms) {
+            if (!enabledJCEAlgos.contains(transform)) {
+                /* algorithm not enabled */
+                continue;
+            }
+
+            Cipher cipher = Cipher.getInstance(transform, jceProvider);
+            cipher.init(Cipher.ENCRYPT_MODE, keySpec, ivSpec);
+            byte[] expected = cipher.doFinal(plaintext);
+
+            /* CFB outputs all 20 bytes, so a one block buffer is too short */
+            cipher.init(Cipher.ENCRYPT_MODE, keySpec, ivSpec);
+            try {
+                cipher.update(plaintext, 0, plaintext.length,
+                    new byte[Aes.BLOCK_SIZE], 0);
+                fail(transform + " update() into short buffer should throw");
+            } catch (ShortBufferException e) {
+                /* expected */
+            }
+
+            byte[] out = new byte[plaintext.length];
+            assertEquals(plaintext.length,
+                cipher.update(plaintext, 0, plaintext.length, out, 0));
+            assertArrayEquals(transform + " retry after short buffer",
+                expected, out);
+        }
+    }
+
+    @Test
+    public void testAesCfbGetIVAndParameters() throws Exception {
+
+        String[] transforms = {
+            "AES/CFB/NoPadding", "AES/CFB8/NoPadding", "AES/CFB1/NoPadding"};
+        SecretKeySpec keySpec = new SecretKeySpec(CFB_KEY_128, "AES");
+
+        for (String transform : transforms) {
+            if (!enabledJCEAlgos.contains(transform)) {
+                /* algorithm not enabled */
+                continue;
+            }
+
+            /* null params should generate a random 16 byte IV */
+            Cipher enc = Cipher.getInstance(transform, jceProvider);
+            enc.init(Cipher.ENCRYPT_MODE, keySpec);
+
+            byte[] iv = enc.getIV();
+            assertNotNull(transform + " getIV() should not be null after init",
+                iv);
+            assertEquals(transform + " generated IV should be 16 bytes", 16,
+                iv.length);
+
+            byte[] ciphertext = enc.doFinal(CFB128_PT);
+
+            /* getParameters() should round trip into a decrypt init */
+            AlgorithmParameters params = enc.getParameters();
+            assertNotNull(transform + " getParameters() should not be null",
+                params);
+
+            Cipher dec = Cipher.getInstance(transform, jceProvider);
+            dec.init(Cipher.DECRYPT_MODE, keySpec, params);
+            byte[] decrypted = dec.doFinal(ciphertext);
+            assertArrayEquals(transform + " getParameters() round trip failed",
+                CFB128_PT, decrypted);
+
+            /* Wrong IV length or parameter type should throw */
+            AlgorithmParameterSpec[] badSpecs = {
+                new IvParameterSpec(new byte[8]),
+                new GCMParameterSpec(128, new byte[12])};
+            for (AlgorithmParameterSpec spec : badSpecs) {
+                Cipher bad = Cipher.getInstance(transform, jceProvider);
+                try {
+                    bad.init(Cipher.ENCRYPT_MODE, keySpec, spec);
+                    fail(transform + " init accepted " +
+                        spec.getClass().getSimpleName());
+                } catch (InvalidAlgorithmParameterException e) {
+                    /* expected */
+                }
+            }
+        }
+    }
+
+    @Test
+    public void testAesCfbOutputBuffers() throws Exception {
+
+        String[] transforms = {"AES/CFB/NoPadding", "AES/CFB8/NoPadding",
+            "AES/CFB1/NoPadding"};
+        SecretKeySpec keySpec = new SecretKeySpec(CFB_KEY_128, "AES");
+        IvParameterSpec ivSpec = new IvParameterSpec(CFB_IV);
+        byte[] pt = new byte[53];
+        secureRandom.nextBytes(pt);
+
+        for (String transform : transforms) {
+            if (!enabledJCEAlgos.contains(transform)) {
+                /* algorithm not enabled */
+                continue;
+            }
+
+            Cipher cipher = Cipher.getInstance(transform, jceProvider);
+            cipher.init(Cipher.ENCRYPT_MODE, keySpec, ivSpec);
+            byte[] ct = cipher.doFinal(pt);
+
+            /* doFinal() resets to the init IV */
+            assertArrayEquals(transform + " second doFinal()", ct,
+                cipher.doFinal(pt));
+
+            /* output written at an offset */
+            byte[] out = new byte[pt.length + 7];
+            cipher.init(Cipher.ENCRYPT_MODE, keySpec, ivSpec);
+            int n = cipher.update(pt, 0, 20, out, 7);
+            n += cipher.doFinal(pt, 20, pt.length - 20, out, 7 + n);
+            assertEquals(transform + " output length", pt.length, n);
+            assertArrayEquals(transform + " output offset", ct,
+                Arrays.copyOfRange(out, 7, out.length));
+
+            /* nothing is buffered, output size tracks the next input */
+            cipher.init(Cipher.ENCRYPT_MODE, keySpec, ivSpec);
+            cipher.update(pt, 0, 5);
+            assertEquals(transform + " getOutputSize()", 3,
+                cipher.getOutputSize(3));
+
+            /* a short doFinal() buffer leaves the cipher able to retry */
+            try {
+                cipher.doFinal(pt, 5, pt.length - 5, new byte[10], 0);
+                fail(transform + " doFinal() into short buffer should throw");
+            } catch (ShortBufferException e) {
+                /* expected */
+            }
+            out = new byte[pt.length - 5];
+            cipher.doFinal(pt, 5, pt.length - 5, out, 0);
+            assertArrayEquals(transform + " doFinal() retry",
+                Arrays.copyOfRange(ct, 5, ct.length), out);
+
+            for (boolean direct : new boolean[] {false, true}) {
+                String kind = transform + (direct ? " direct" : " heap");
+                ByteBuffer outBuf = direct ?
+                    ByteBuffer.allocateDirect(pt.length) :
+                    ByteBuffer.allocate(pt.length);
+
+                cipher.init(Cipher.ENCRYPT_MODE, keySpec, ivSpec);
+                try {
+                    cipher.update(ByteBuffer.wrap(pt, 0, 20),
+                        ByteBuffer.allocate(16));
+                    fail(kind + " update() into short buffer should throw");
+                } catch (ShortBufferException e) {
+                    /* expected */
+                }
+                cipher.update(ByteBuffer.wrap(pt, 0, 20), outBuf);
+                cipher.doFinal(ByteBuffer.wrap(pt, 20, pt.length - 20),
+                    outBuf);
+                outBuf.flip();
+                byte[] got = new byte[outBuf.remaining()];
+                outBuf.get(got);
+                assertArrayEquals(kind + " ByteBuffer encrypt", ct, got);
+
+                outBuf.clear();
+                cipher.init(Cipher.DECRYPT_MODE, keySpec, ivSpec);
+                cipher.doFinal(ByteBuffer.wrap(ct), outBuf);
+                outBuf.flip();
+                got = new byte[outBuf.remaining()];
+                outBuf.get(got);
+                assertArrayEquals(kind + " ByteBuffer decrypt", pt, got);
+            }
+        }
+    }
+
+    @Test
+    public void testAesCfbNoPaddingInterop() throws Exception {
+
+        String[] transforms = {"AES/CFB/NoPadding", "AES/CFB8/NoPadding",
+            "AES/CFB128/NoPadding"};
+        int[] dataSizes = {1, 15, 16, 17, 64, 255};
+
+        if (interopProvider == null) {
+            /* no interop provider available, skip */
+            return;
+        }
+
+        for (String transform : transforms) {
+
+            Cipher ciphA = null;
+            Cipher ciphB = null;
+
+            try {
+                ciphA = Cipher.getInstance(transform, jceProvider);
+                ciphB = Cipher.getInstance(transform, interopProvider);
+            } catch (NoSuchAlgorithmException e) {
+                /* transform not supported by one provider, skip */
+                continue;
+            }
+
+            SecretKeySpec keySpec = new SecretKeySpec(CFB_KEY_256, "AES");
+
+            for (int size : dataSizes) {
+                byte[] plaintext = new byte[size];
+                byte[] iv = new byte[16];
+                secureRandom.nextBytes(plaintext);
+                secureRandom.nextBytes(iv);
+                IvParameterSpec ivSpec = new IvParameterSpec(iv);
+
+                /* wolfJCE encrypt, interop provider decrypt */
+                ciphA.init(Cipher.ENCRYPT_MODE, keySpec, ivSpec);
+                byte[] cipherText = ciphA.doFinal(plaintext);
+
+                ciphB.init(Cipher.DECRYPT_MODE, keySpec, ivSpec);
+                byte[] recovered = ciphB.doFinal(cipherText);
+                assertArrayEquals(transform + " wolfJCE->" + interopProvider +
+                    " failed, size " + size, plaintext, recovered);
+
+                /* interop provider encrypt, wolfJCE decrypt */
+                ciphB.init(Cipher.ENCRYPT_MODE, keySpec, ivSpec);
+                byte[] interopCt = ciphB.doFinal(plaintext);
+                assertArrayEquals(transform + " ciphertext mismatch between " +
+                    "providers, size " + size, cipherText, interopCt);
+
+                ciphA.init(Cipher.DECRYPT_MODE, keySpec, ivSpec);
+                recovered = ciphA.doFinal(interopCt);
+                assertArrayEquals(transform + " " + interopProvider +
+                    "->wolfJCE failed, size " + size, plaintext, recovered);
+            }
+        }
+    }
+
+    @Test
+    public void testAesCfbThreaded() throws InterruptedException {
+        if (!enabledJCEAlgos.contains("AES/CFB/NoPadding")) {
+            /* algorithm not enabled */
+            return;
+        }
+
+        int numThreads = 50;
+        ExecutorService service = Executors.newFixedThreadPool(numThreads);
+        final CountDownLatch latch = new CountDownLatch(numThreads);
+        final LinkedBlockingQueue<Integer> results =
+            new LinkedBlockingQueue<>();
+
+        for (int i = 0; i < numThreads; i++) {
+            service.submit(new Runnable() {
+                @Override
+                public void run() {
+                    int ret = 0;
+
+                    try {
+                        Cipher cipher = Cipher.getInstance(
+                            "AES/CFB/NoPadding", jceProvider);
+                        SecretKeySpec keySpec =
+                            new SecretKeySpec(CFB_KEY_128, "AES");
+                        IvParameterSpec ivSpec = new IvParameterSpec(CFB_IV);
+
+                        /* Test encrypt */
+                        cipher.init(Cipher.ENCRYPT_MODE, keySpec, ivSpec);
+                        byte[] ciphertext = cipher.doFinal(CFB128_PT);
+
+                        if (!Arrays.equals(CFB128_CT_128, ciphertext)) {
+                            ret = 1;
+                        }
+
+                        /* Test decrypt */
+                        cipher.init(Cipher.DECRYPT_MODE, keySpec, ivSpec);
+                        byte[] decrypted = cipher.doFinal(ciphertext);
+
+                        if (!Arrays.equals(CFB128_PT, decrypted)) {
+                            ret = 1;
+                        }
+
+                    } catch (Exception e) {
+                        e.printStackTrace();
+                        ret = 1;
+                    }
+
+                    results.add(ret);
+                    latch.countDown();
+                }
+            });
+        }
+
+        try {
+            latch.await();
+        } finally {
+            service.shutdown();
+        }
+
+        Iterator<Integer> listIterator = results.iterator();
+        while (listIterator.hasNext()) {
+            Integer cur = listIterator.next();
+            if (cur == 1) {
+                fail("Threading error in AES-CFB Cipher thread test");
+            }
+        }
+    }
+
     @Test
     public void testAesCtsNoPadding()
         throws NoSuchProviderException, NoSuchAlgorithmException,
@@ -3870,6 +5147,1080 @@ public class WolfCryptCipherTest {
             Integer cur = listIterator.next();
             if (cur == 1) {
                 fail("Threading error in AES-CTS Cipher thread test");
+            }
+        }
+    }
+
+    /* AES-XTS vectors from wolfSSL wolfcrypt/test/test.c aes_xts_*_test().
+     * Key is two concatenated AES keys, IV is the 16 byte tweak. */
+
+    /* AES-128-XTS, 32 bytes */
+    private static final byte[] XTS_KEY_128 = Util.h2b(
+        "39257905dfcc77766c870a806a60e3c093d12acfcb5142fa096989625b60db16");
+    private static final byte[] XTS_IV_128 = Util.h2b(
+        "5cf79db6c5cd991a1c78814224951e84");
+    private static final byte[] XTS_PT_128 = Util.h2b(
+        "bdc5468fbc8d50a10d1c857f791c5cbab3810d0d73cf8f2046b1d19e7d5d8a56");
+    private static final byte[] XTS_CT_128 = Util.h2b(
+        "d6be046d41f23b5ed70b6b3d5c8e66232be6b807d4dcc60eff8dbc1d9f7fc822");
+
+    /* AES-128-XTS, 24 bytes */
+    private static final byte[] XTS_KEY_128_P = Util.h2b(
+        "a1b90cba3f06ac353b2c343876081762090923026e91771815f29dab01932f2f");
+    private static final byte[] XTS_IV_128_P = Util.h2b(
+        "4faef7117cda59c66e4b92013e768ad5");
+    private static final byte[] XTS_PT_128_P = Util.h2b(
+        "ebabce95b14d3c8d6fb350390790311c6e4b92013e768ad5");
+    private static final byte[] XTS_CT_128_P = Util.h2b(
+        "2bf72cf3eb85ef7b0b76a0aaf33f258b778ae8b43cb98d5a");
+
+    /* AES-128-XTS, 40 bytes */
+    private static final byte[] XTS_KEY_128_3 = Util.h2b(
+        "2020202020202020202020202020202020202020202020202020202020202021");
+    private static final byte[] XTS_IV_128_3 = Util.h2b(
+        "20202020202020202020202020202020");
+    private static final byte[] XTS_PT_128_3 = Util.h2b(
+        "20202020202020202020202020202020202020202020202020ff202020202020" +
+        "2020202020202020");
+    private static final byte[] XTS_CT_128_3 = Util.h2b(
+        "3906E7F3330B1B1D2B11B0B7AF43B18FE6BE7934BD31643DA116B5F09B1D41F2" +
+        "3FED1137CB4DADA4");
+
+    /* AES-192-XTS, 32 bytes, non-FIPS only */
+    private static final byte[] XTS_KEY_192 = Util.h2b(
+        "ad504b85d751bfba6913b4cc79b65a62f7f39d360f35b5ec4a7e95bd9ba5f2ec" +
+        "c1d77ea3c374bd4b131b078387dd555a");
+    private static final byte[] XTS_IV_192 = Util.h2b(
+        "5cf79db6c5cd991a1c78814224951e84");
+    private static final byte[] XTS_PT_192 = Util.h2b(
+        "bdc5468fbc8d50a10d1c857f791c5cbab3810d0d73cf8f2046b1d19e7d5d8a56");
+    private static final byte[] XTS_CT_192 = Util.h2b(
+        "6ca6b57348f189fadd80721fb8560ca235d408bf24cbecdb81e0e64f3d1c5c46");
+
+    /* IEEE 1619-2007 Annex B vectors 15 to 18, AES-128-XTS data units of
+     * 17 to 20 bytes (1 to 4 byte partial block) */
+    private static final byte[] XTS_KEY_1619 = Util.h2b(
+        "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0bfbebdbcbbbab9b8b7b6b5b4b3b2b1b0");
+    private static final byte[] XTS_IV_1619 = Util.h2b(
+        "9a785634120000000000000000000000");
+    private static final byte[][] XTS_PT_1619 = {
+        Util.h2b("000102030405060708090a0b0c0d0e0f10"),
+        Util.h2b("000102030405060708090a0b0c0d0e0f1011"),
+        Util.h2b("000102030405060708090a0b0c0d0e0f101112"),
+        Util.h2b("000102030405060708090a0b0c0d0e0f10111213")
+    };
+    private static final byte[][] XTS_CT_1619 = {
+        Util.h2b("6c1625db4671522d3d7599601de7ca09ed"),
+        Util.h2b("d069444b7a7e0cab09e24447d24deb1fedbf"),
+        Util.h2b("e5df1351c0544ba1350b3363cd8ef4beedbf9d"),
+        Util.h2b("9d84c813f719aa2c7be3f66171c7c5c2edbf9dac")
+    };
+
+    /* AES-256-XTS, 48 bytes */
+    private static final byte[] XTS_KEY_256 = Util.h2b(
+        "ad504b85d751bfba6913b4cc79b65a62f7f39d360f35b5ec4a7e95bd9ba5f2ec" +
+        "c1d77ea3c374bd4b131b078387dd555ab5b0c7e52db50612d2b53acb478a53b4");
+    private static final byte[] XTS_IV_256 = Util.h2b(
+        "e64219ede0e1c2a00ef5586ac49beb6f");
+    private static final byte[] XTS_PT_256 = Util.h2b(
+        "24cb762255b5a800f46e8060569e0553bcfe86553bcad589c7541a73acc39abd" +
+        "53c40776d8e822619ea9ad77a0134cfc");
+    private static final byte[] XTS_CT_256 = Util.h2b(
+        "a3c6f3f382795b1087d70250db2cd3b1a162a8b6dc126061c10a84a5853f3a89" +
+        "e66cdbb79ab4289bc3ead810e9c0af92");
+
+    /* Random AES-XTS key of size bytes, halves differ for even size >= 2 */
+    private static byte[] xtsRandomKey(int size) {
+        byte[] key = new byte[size];
+
+        secureRandom.nextBytes(key);
+        if (size >= 2 && (size % 2) == 0) {
+            key[0] = (byte)(key[size / 2] + 1);
+        }
+
+        return key;
+    }
+
+    /* Length of an update() result, null counts as 0 */
+    private static int xtsLen(byte[] part) {
+        if (part == null) {
+            return 0;
+        }
+        return part.length;
+    }
+
+    @Test
+    public void testAesXtsNoPadding()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               NoSuchPaddingException, InvalidKeyException,
+               IllegalBlockSizeException, InvalidAlgorithmParameterException,
+               BadPaddingException {
+
+        if (!enabledJCEAlgos.contains("AES/XTS/NoPadding")) {
+            /* algorithm not enabled */
+            return;
+        }
+
+        Cipher cipher = Cipher.getInstance("AES/XTS/NoPadding", jceProvider);
+
+        /* AES-128-XTS */
+        SecretKeySpec key = new SecretKeySpec(XTS_KEY_128, "AES");
+        IvParameterSpec iv = new IvParameterSpec(XTS_IV_128);
+
+        cipher.init(Cipher.ENCRYPT_MODE, key, iv);
+        assertArrayEquals("AES-128-XTS encrypt failed",
+            XTS_CT_128, cipher.doFinal(XTS_PT_128));
+        cipher.init(Cipher.DECRYPT_MODE, key, iv);
+        assertArrayEquals("AES-128-XTS decrypt failed",
+            XTS_PT_128, cipher.doFinal(XTS_CT_128));
+
+        /* AES-256-XTS */
+        key = new SecretKeySpec(XTS_KEY_256, "AES");
+        iv = new IvParameterSpec(XTS_IV_256);
+
+        cipher.init(Cipher.ENCRYPT_MODE, key, iv);
+        assertArrayEquals("AES-256-XTS encrypt failed",
+            XTS_CT_256, cipher.doFinal(XTS_PT_256));
+        cipher.init(Cipher.DECRYPT_MODE, key, iv);
+        assertArrayEquals("AES-256-XTS decrypt failed",
+            XTS_PT_256, cipher.doFinal(XTS_CT_256));
+
+        /* AES-192-XTS, non-FIPS only */
+        if (FeatureDetect.Aes192Enabled() && !Fips.enabled) {
+            key = new SecretKeySpec(XTS_KEY_192, "AES");
+            iv = new IvParameterSpec(XTS_IV_192);
+
+            cipher.init(Cipher.ENCRYPT_MODE, key, iv);
+            assertArrayEquals("AES-192-XTS encrypt failed",
+                XTS_CT_192, cipher.doFinal(XTS_PT_192));
+            cipher.init(Cipher.DECRYPT_MODE, key, iv);
+            assertArrayEquals("AES-192-XTS decrypt failed",
+                XTS_PT_192, cipher.doFinal(XTS_CT_192));
+        }
+    }
+
+    @Test
+    public void testAesXtsPartialBlock()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               NoSuchPaddingException, InvalidKeyException,
+               IllegalBlockSizeException, InvalidAlgorithmParameterException,
+               BadPaddingException {
+
+        if (!enabledJCEAlgos.contains("AES/XTS/NoPadding")) {
+            /* algorithm not enabled */
+            return;
+        }
+
+        Cipher cipher = Cipher.getInstance("AES/XTS/NoPadding", jceProvider);
+
+        /* 24 byte data unit */
+        SecretKeySpec key = new SecretKeySpec(XTS_KEY_128_P, "AES");
+        IvParameterSpec iv = new IvParameterSpec(XTS_IV_128_P);
+
+        cipher.init(Cipher.ENCRYPT_MODE, key, iv);
+        byte[] ct = cipher.doFinal(XTS_PT_128_P);
+        assertEquals(XTS_PT_128_P.length, ct.length);
+        assertArrayEquals("AES-128-XTS partial block encrypt failed",
+            XTS_CT_128_P, ct);
+        cipher.init(Cipher.DECRYPT_MODE, key, iv);
+        assertArrayEquals("AES-128-XTS partial block decrypt failed",
+            XTS_PT_128_P, cipher.doFinal(XTS_CT_128_P));
+
+        /* 40 byte data unit */
+        key = new SecretKeySpec(XTS_KEY_128_3, "AES");
+        iv = new IvParameterSpec(XTS_IV_128_3);
+
+        cipher.init(Cipher.ENCRYPT_MODE, key, iv);
+        assertArrayEquals("AES-128-XTS 40 byte encrypt failed",
+            XTS_CT_128_3, cipher.doFinal(XTS_PT_128_3));
+        cipher.init(Cipher.DECRYPT_MODE, key, iv);
+        assertArrayEquals("AES-128-XTS 40 byte decrypt failed",
+            XTS_PT_128_3, cipher.doFinal(XTS_CT_128_3));
+    }
+
+    @Test
+    public void testAesXtsIeee1619PartialBlocks()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               NoSuchPaddingException, InvalidKeyException,
+               IllegalBlockSizeException, InvalidAlgorithmParameterException,
+               BadPaddingException, IOException {
+
+        if (!enabledJCEAlgos.contains("AES/XTS/NoPadding")) {
+            /* algorithm not enabled */
+            return;
+        }
+
+        Cipher cipher = Cipher.getInstance("AES/XTS/NoPadding", jceProvider);
+        SecretKeySpec key = new SecretKeySpec(XTS_KEY_1619, "AES");
+        IvParameterSpec iv = new IvParameterSpec(XTS_IV_1619);
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+
+        for (int i = 0; i < XTS_PT_1619.length; i++) {
+            cipher.init(Cipher.ENCRYPT_MODE, key, iv);
+            assertArrayEquals("IEEE 1619 vector " + (15 + i) + " encrypt",
+                XTS_CT_1619[i], cipher.doFinal(XTS_PT_1619[i]));
+
+            cipher.init(Cipher.DECRYPT_MODE, key, iv);
+            assertArrayEquals("IEEE 1619 vector " + (15 + i) + " decrypt",
+                XTS_PT_1619[i], cipher.doFinal(XTS_CT_1619[i]));
+
+            /* one byte at a time exercises the hold back before stealing */
+            bos.reset();
+            cipher.init(Cipher.ENCRYPT_MODE, key, iv);
+            for (int j = 0; j < XTS_PT_1619[i].length; j++) {
+                byte[] part = cipher.update(XTS_PT_1619[i], j, 1);
+                if (part != null) {
+                    bos.write(part);
+                }
+            }
+            bos.write(cipher.doFinal());
+            assertArrayEquals("IEEE 1619 vector " + (15 + i) + " chunked",
+                XTS_CT_1619[i], bos.toByteArray());
+        }
+    }
+
+    @Test
+    public void testAesXtsNoPaddingWithUpdate()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               NoSuchPaddingException, InvalidKeyException,
+               IllegalBlockSizeException, InvalidAlgorithmParameterException,
+               BadPaddingException, IOException {
+
+        if (!enabledJCEAlgos.contains("AES/XTS/NoPadding")) {
+            /* algorithm not enabled */
+            return;
+        }
+
+        /* streaming holds back >= one block in update(), otherwise all
+         * is buffered until doFinal() */
+        boolean stream = FeatureDetect.AesXtsStreamEnabled();
+
+        Cipher cipher = Cipher.getInstance("AES/XTS/NoPadding", jceProvider);
+        SecretKeySpec key = new SecretKeySpec(XTS_KEY_128_3, "AES");
+        IvParameterSpec iv = new IvParameterSpec(XTS_IV_128_3);
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] part;
+        int twoBlocks = 2 * Aes.BLOCK_SIZE;
+        int tail = XTS_PT_128_3.length - Aes.BLOCK_SIZE;
+
+        cipher.init(Cipher.ENCRYPT_MODE, key, iv);
+
+        /* 7 buffered, nothing out */
+        part = cipher.update(XTS_PT_128_3, 0, 7);
+        assertEquals(0, xtsLen(part));
+
+        /* 32 buffered, one block out when streaming */
+        part = cipher.update(XTS_PT_128_3, 7, 25);
+        assertEquals(stream ? Aes.BLOCK_SIZE : 0, xtsLen(part));
+        if (part != null) {
+            bos.write(part);
+        }
+
+        /* 24 or 40 buffered, nothing out */
+        part = cipher.update(XTS_PT_128_3, twoBlocks,
+            XTS_PT_128_3.length - twoBlocks);
+        assertEquals(0, xtsLen(part));
+
+        part = cipher.doFinal();
+        assertEquals(stream ? tail : XTS_PT_128_3.length, part.length);
+        bos.write(part);
+        assertArrayEquals("chunked AES-XTS encrypt failed",
+            XTS_CT_128_3, bos.toByteArray());
+
+        /* same chunking for decrypt */
+        bos.reset();
+        cipher.init(Cipher.DECRYPT_MODE, key, iv);
+        part = cipher.update(XTS_CT_128_3, 0, 7);
+        assertEquals(0, xtsLen(part));
+        part = cipher.update(XTS_CT_128_3, 7, 25);
+        assertEquals(stream ? Aes.BLOCK_SIZE : 0, xtsLen(part));
+        if (part != null) {
+            bos.write(part);
+        }
+        part = cipher.update(XTS_CT_128_3, twoBlocks,
+            XTS_CT_128_3.length - twoBlocks);
+        assertEquals(0, xtsLen(part));
+        bos.write(cipher.doFinal());
+        assertArrayEquals("chunked AES-XTS decrypt failed",
+            XTS_PT_128_3, bos.toByteArray());
+
+        /* one byte at a time */
+        bos.reset();
+        cipher.init(Cipher.ENCRYPT_MODE, key, iv);
+        for (int i = 0; i < XTS_PT_128_3.length; i++) {
+            part = cipher.update(XTS_PT_128_3, i, 1);
+            if (part != null) {
+                bos.write(part);
+            }
+        }
+        bos.write(cipher.doFinal());
+        assertArrayEquals("byte-wise AES-XTS encrypt failed",
+            XTS_CT_128_3, bos.toByteArray());
+
+        /* block aligned chunks, then empty doFinal() */
+        bos.reset();
+        cipher.init(Cipher.ENCRYPT_MODE, key, iv);
+        part = cipher.update(XTS_PT_128_3, 0, Aes.BLOCK_SIZE);
+        assertEquals(0, xtsLen(part));
+        part = cipher.update(XTS_PT_128_3, Aes.BLOCK_SIZE, tail);
+        assertEquals(stream ? Aes.BLOCK_SIZE : 0, xtsLen(part));
+        if (part != null) {
+            bos.write(part);
+        }
+        bos.write(cipher.doFinal());
+        assertArrayEquals("block-wise AES-XTS encrypt failed",
+            XTS_CT_128_3, bos.toByteArray());
+    }
+
+    @Test
+    public void testAesXtsVariousLengths()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               NoSuchPaddingException, InvalidKeyException,
+               IllegalBlockSizeException, InvalidAlgorithmParameterException,
+               BadPaddingException, IOException {
+
+        if (!enabledJCEAlgos.contains("AES/XTS/NoPadding")) {
+            /* algorithm not enabled */
+            return;
+        }
+
+        int[] keySizes = { AesXts.KEY_SIZE_128, AesXts.KEY_SIZE_256 };
+        int[] dataSizes = { 16, 17, 18, 31, 32, 33, 47, 48, 49, 63, 64, 65,
+                            255, 256, 257, 512, 4096, 4097 };
+        byte[] iv = new byte[AesXts.TWEAK_SIZE];
+        secureRandom.nextBytes(iv);
+
+        for (int keySize : keySizes) {
+            SecretKeySpec key = new SecretKeySpec(xtsRandomKey(keySize),
+                "AES");
+            IvParameterSpec ivSpec = new IvParameterSpec(iv);
+
+            for (int size : dataSizes) {
+                byte[] plaintext = new byte[size];
+                secureRandom.nextBytes(plaintext);
+
+                Cipher cipher =
+                    Cipher.getInstance("AES/XTS/NoPadding", jceProvider);
+
+                /* one-shot */
+                cipher.init(Cipher.ENCRYPT_MODE, key, ivSpec);
+                byte[] ciphertext = cipher.doFinal(plaintext);
+                assertEquals("XTS output length mismatch for size " + size,
+                    size, ciphertext.length);
+                assertFalse("ciphertext should differ from plaintext",
+                    Arrays.equals(plaintext, ciphertext));
+
+                /* chunked matches one-shot */
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                cipher.init(Cipher.ENCRYPT_MODE, key, ivSpec);
+                int off = 0;
+                while (off < size) {
+                    int len = Math.min(13, size - off);
+                    byte[] part = cipher.update(plaintext, off, len);
+                    if (part != null) {
+                        bos.write(part);
+                    }
+                    off += len;
+                }
+                bos.write(cipher.doFinal());
+                assertArrayEquals("chunked encrypt mismatch for size " +
+                    size, ciphertext, bos.toByteArray());
+
+                cipher.init(Cipher.DECRYPT_MODE, key, ivSpec);
+                assertArrayEquals("round trip failed for size " + size,
+                    plaintext, cipher.doFinal(ciphertext));
+
+                /* chunked decrypt */
+                bos.reset();
+                cipher.init(Cipher.DECRYPT_MODE, key, ivSpec);
+                off = 0;
+                while (off < size) {
+                    int len = Math.min(29, size - off);
+                    byte[] part = cipher.update(ciphertext, off, len);
+                    if (part != null) {
+                        bos.write(part);
+                    }
+                    off += len;
+                }
+                bos.write(cipher.doFinal());
+                assertArrayEquals("chunked decrypt mismatch for size " +
+                    size, plaintext, bos.toByteArray());
+            }
+        }
+    }
+
+    @Test
+    public void testAesXtsMinimumLength()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               NoSuchPaddingException, InvalidKeyException,
+               InvalidAlgorithmParameterException, BadPaddingException,
+               IllegalBlockSizeException {
+
+        if (!enabledJCEAlgos.contains("AES/XTS/NoPadding")) {
+            /* algorithm not enabled */
+            return;
+        }
+
+        Cipher cipher = Cipher.getInstance("AES/XTS/NoPadding", jceProvider);
+        SecretKeySpec key = new SecretKeySpec(XTS_KEY_256, "AES");
+        IvParameterSpec iv = new IvParameterSpec(XTS_IV_256);
+
+        /* at least one block required */
+        int[] tooShort = { 0, 1, Aes.BLOCK_SIZE - 1 };
+        for (int size : tooShort) {
+            cipher.init(Cipher.ENCRYPT_MODE, key, iv);
+            try {
+                cipher.doFinal(new byte[size]);
+                fail("AES-XTS should reject " + size + " byte input");
+            } catch (IllegalBlockSizeException e) {
+                /* expected */
+            }
+
+            cipher.init(Cipher.DECRYPT_MODE, key, iv);
+            try {
+                cipher.doFinal(new byte[size]);
+                fail("AES-XTS should reject " + size + " byte input");
+            } catch (IllegalBlockSizeException e) {
+                /* expected */
+            }
+        }
+
+        /* short data unit buffered through update() */
+        cipher.init(Cipher.ENCRYPT_MODE, key, iv);
+        cipher.update(new byte[10]);
+        try {
+            cipher.doFinal();
+            fail("AES-XTS should reject 10 byte data unit");
+        } catch (IllegalBlockSizeException e) {
+            /* expected */
+        }
+
+        /* rejected data is discarded, cipher is back in its init state */
+        byte[] ct = cipher.doFinal(new byte[Aes.BLOCK_SIZE]);
+        assertEquals(Aes.BLOCK_SIZE, ct.length);
+
+        /* one block works and matches a fresh init */
+        cipher.init(Cipher.ENCRYPT_MODE, key, iv);
+        assertArrayEquals(ct, cipher.doFinal(new byte[Aes.BLOCK_SIZE]));
+        cipher.init(Cipher.DECRYPT_MODE, key, iv);
+        assertArrayEquals(new byte[Aes.BLOCK_SIZE], cipher.doFinal(ct));
+    }
+
+    @Test
+    public void testAesXtsInvalidKeys()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               NoSuchPaddingException, InvalidAlgorithmParameterException,
+               IllegalBlockSizeException, BadPaddingException {
+
+        if (!enabledJCEAlgos.contains("AES/XTS/NoPadding")) {
+            /* algorithm not enabled */
+            return;
+        }
+
+        Cipher cipher = Cipher.getInstance("AES/XTS/NoPadding", jceProvider);
+        IvParameterSpec iv = new IvParameterSpec(XTS_IV_256);
+
+        /* plain AES key sizes rejected */
+        int[] badSizes = { 16, 24, 31, 33, 65, 128 };
+        for (int size : badSizes) {
+            try {
+                cipher.init(Cipher.ENCRYPT_MODE,
+                    new SecretKeySpec(xtsRandomKey(size), "AES"), iv);
+                fail("AES-XTS should reject " + size + " byte key");
+            } catch (InvalidKeyException e) {
+                assertTrue(e.getMessage().contains("AES-XTS key must be"));
+            }
+        }
+
+        /* identical halves, rejected when native enforces distinct keys
+         * (FIPS, and by default since wolfSSL 5.9.2), else usable */
+        byte[] same = new byte[AesXts.KEY_SIZE_128];
+        int half = AesXts.KEY_SIZE_128 / 2;
+        System.arraycopy(XTS_KEY_128, 0, same, 0, half);
+        System.arraycopy(XTS_KEY_128, 0, same, half, half);
+        try {
+            cipher.init(Cipher.ENCRYPT_MODE,
+                new SecretKeySpec(same, "AES"), iv);
+            byte[] dupCt = cipher.doFinal(XTS_PT_128);
+            assertEquals(XTS_PT_128.length, dupCt.length);
+            assertFalse("ciphertext should differ from plaintext",
+                Arrays.equals(XTS_PT_128, dupCt));
+        } catch (InvalidKeyException e) {
+            assertTrue("native rejection should be the cause",
+                e.getCause() instanceof WolfCryptException);
+        }
+
+        /* AES-192-XTS accepted only with native AES-192 and not FIPS */
+        boolean aes192 = FeatureDetect.Aes192Enabled() && !Fips.enabled;
+        try {
+            cipher.init(Cipher.ENCRYPT_MODE,
+                new SecretKeySpec(XTS_KEY_192, "AES"), iv);
+            if (!aes192) {
+                fail("AES-192-XTS key should be rejected");
+            }
+        } catch (InvalidKeyException e) {
+            if (aes192) {
+                fail("AES-192-XTS key should be accepted: " +
+                     e.getMessage());
+            }
+        }
+
+        /* wrong key type */
+        if (rsaPair != null) {
+            try {
+                cipher.init(Cipher.ENCRYPT_MODE, rsaPair.getPublic(), iv);
+                fail("AES-XTS should reject non-SecretKey");
+            } catch (InvalidKeyException e) {
+                /* expected */
+            }
+        }
+    }
+
+    @Test
+    public void testAesXtsInvalidParams()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               NoSuchPaddingException, InvalidKeyException {
+
+        if (!enabledJCEAlgos.contains("AES/XTS/NoPadding")) {
+            /* algorithm not enabled */
+            return;
+        }
+
+        Cipher cipher = Cipher.getInstance("AES/XTS/NoPadding", jceProvider);
+        SecretKeySpec key = new SecretKeySpec(XTS_KEY_256, "AES");
+
+        /* tweak (IV) must be 16 bytes */
+        int[] badIvSizes = { 0, 8, 12, 15, 17, 32 };
+        for (int size : badIvSizes) {
+            try {
+                cipher.init(Cipher.ENCRYPT_MODE, key,
+                    new IvParameterSpec(new byte[size]));
+                fail("AES-XTS should reject " + size + " byte IV");
+            } catch (InvalidAlgorithmParameterException e) {
+                /* expected */
+            }
+        }
+
+        /* only IvParameterSpec accepted */
+        try {
+            cipher.init(Cipher.ENCRYPT_MODE, key,
+                new GCMParameterSpec(128, new byte[AesXts.TWEAK_SIZE]));
+            fail("AES-XTS should reject GCMParameterSpec");
+        } catch (InvalidAlgorithmParameterException e) {
+            /* expected */
+        }
+
+        /* AlgorithmParameters that cannot yield an IvParameterSpec */
+        try {
+            AlgorithmParameters gcmParams =
+                AlgorithmParameters.getInstance("GCM");
+            gcmParams.init(new GCMParameterSpec(128, new byte[12]));
+            cipher.init(Cipher.ENCRYPT_MODE, key, gcmParams);
+            fail("AES-XTS should reject GCM AlgorithmParameters");
+        } catch (InvalidAlgorithmParameterException e) {
+            /* expected */
+        } catch (NoSuchAlgorithmException | InvalidParameterSpecException e) {
+            /* no GCM AlgorithmParameters available, nothing to test */
+        }
+    }
+
+    @Test
+    public void testAesXtsDecryptRequiresTweak()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               NoSuchPaddingException {
+
+        if (!enabledJCEAlgos.contains("AES/XTS/NoPadding")) {
+            return;
+        }
+
+        Cipher cipher = Cipher.getInstance("AES/XTS/NoPadding", jceProvider);
+        SecretKeySpec key = new SecretKeySpec(XTS_KEY_256, "AES");
+
+        for (int mode : new int[] {Cipher.DECRYPT_MODE, Cipher.UNWRAP_MODE}) {
+            try {
+                cipher.init(mode, key);
+                fail("AES-XTS init() without tweak should fail in mode " +
+                     mode);
+            } catch (InvalidKeyException e) {
+                /* expected */
+            }
+            try {
+                cipher.init(mode, key, (AlgorithmParameterSpec)null);
+                fail("AES-XTS init() with null spec should fail in mode " +
+                     mode);
+            } catch (InvalidKeyException |
+                     InvalidAlgorithmParameterException e) {
+                /* expected */
+            }
+            try {
+                cipher.init(mode, key, (AlgorithmParameters)null);
+                fail("AES-XTS init() with null params should fail in mode " +
+                     mode);
+            } catch (InvalidKeyException |
+                     InvalidAlgorithmParameterException e) {
+                /* expected */
+            }
+        }
+    }
+
+    @Test
+    public void testAesXtsGetIvAndParameters()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               NoSuchPaddingException, InvalidKeyException,
+               IllegalBlockSizeException, InvalidAlgorithmParameterException,
+               BadPaddingException, InvalidParameterSpecException {
+
+        if (!enabledJCEAlgos.contains("AES/XTS/NoPadding")) {
+            /* algorithm not enabled */
+            return;
+        }
+
+        Cipher cipher = Cipher.getInstance("AES/XTS/NoPadding", jceProvider);
+        SecretKeySpec key = new SecretKeySpec(XTS_KEY_256, "AES");
+        byte[] plaintext = new byte[100];
+        secureRandom.nextBytes(plaintext);
+
+        /* init without IV generates a random tweak */
+        cipher.init(Cipher.ENCRYPT_MODE, key);
+        byte[] iv = cipher.getIV();
+        assertNotNull("getIV() should not be null", iv);
+        assertEquals(AesXts.TWEAK_SIZE, iv.length);
+
+        AlgorithmParameters params = cipher.getParameters();
+        assertNotNull("getParameters() should not be null", params);
+        IvParameterSpec spec =
+            params.getParameterSpec(IvParameterSpec.class);
+        assertArrayEquals("getParameters() IV mismatch", iv, spec.getIV());
+
+        byte[] ciphertext = cipher.doFinal(plaintext);
+
+        /* IV unchanged by the reset after doFinal() */
+        assertArrayEquals(iv, cipher.getIV());
+
+        /* decrypt with AlgorithmParameters */
+        cipher.init(Cipher.DECRYPT_MODE, key, params);
+        assertArrayEquals(iv, cipher.getIV());
+        assertArrayEquals("decrypt with AlgorithmParameters failed",
+            plaintext, cipher.doFinal(ciphertext));
+
+        /* decrypt with IvParameterSpec */
+        cipher.init(Cipher.DECRYPT_MODE, key, new IvParameterSpec(iv));
+        assertArrayEquals("decrypt with IvParameterSpec failed",
+            plaintext, cipher.doFinal(ciphertext));
+
+        /* explicit IV returned as given */
+        cipher.init(Cipher.ENCRYPT_MODE, key, new IvParameterSpec(XTS_IV_256));
+        assertArrayEquals(XTS_IV_256, cipher.getIV());
+        assertArrayEquals(XTS_IV_256, cipher.getParameters().
+            getParameterSpec(IvParameterSpec.class).getIV());
+
+        /* new init without IV gives a different tweak */
+        cipher.init(Cipher.ENCRYPT_MODE, key);
+        assertFalse("random IV should change between inits",
+            Arrays.equals(iv, cipher.getIV()));
+    }
+
+    @Test
+    public void testAesXtsWrongKeyOrIvDecrypt()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               NoSuchPaddingException, InvalidKeyException,
+               IllegalBlockSizeException, InvalidAlgorithmParameterException,
+               BadPaddingException {
+
+        if (!enabledJCEAlgos.contains("AES/XTS/NoPadding")) {
+            /* algorithm not enabled */
+            return;
+        }
+
+        Cipher cipher = Cipher.getInstance("AES/XTS/NoPadding", jceProvider);
+        byte[] wrongIv = XTS_IV_256.clone();
+        wrongIv[0] ^= (byte)0x01;
+
+        /* XTS is unauthenticated, wrong key or IV decrypts to garbage
+         * without an exception */
+        cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(XTS_KEY_256, "AES"),
+            new IvParameterSpec(wrongIv));
+        byte[] pt = cipher.doFinal(XTS_CT_256);
+        assertEquals(XTS_PT_256.length, pt.length);
+        assertFalse("wrong IV should not recover plaintext",
+            Arrays.equals(XTS_PT_256, pt));
+
+        cipher.init(Cipher.DECRYPT_MODE,
+            new SecretKeySpec(xtsRandomKey(AesXts.KEY_SIZE_256), "AES"),
+            new IvParameterSpec(XTS_IV_256));
+        pt = cipher.doFinal(XTS_CT_256);
+        assertFalse("wrong key should not recover plaintext",
+            Arrays.equals(XTS_PT_256, pt));
+    }
+
+    @Test
+    public void testAesXtsGetOutputSize()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               NoSuchPaddingException, InvalidKeyException,
+               IllegalBlockSizeException, InvalidAlgorithmParameterException,
+               BadPaddingException {
+
+        if (!enabledJCEAlgos.contains("AES/XTS/NoPadding")) {
+            /* algorithm not enabled */
+            return;
+        }
+
+        Cipher cipher = Cipher.getInstance("AES/XTS/NoPadding", jceProvider);
+        SecretKeySpec key = new SecretKeySpec(XTS_KEY_256, "AES");
+        IvParameterSpec iv = new IvParameterSpec(XTS_IV_256);
+
+        /* output size equals input size */
+        cipher.init(Cipher.ENCRYPT_MODE, key, iv);
+        assertEquals(Aes.BLOCK_SIZE, cipher.getOutputSize(Aes.BLOCK_SIZE));
+        assertEquals(Aes.BLOCK_SIZE + 1,
+            cipher.getOutputSize(Aes.BLOCK_SIZE + 1));
+        assertEquals(100, cipher.getOutputSize(100));
+
+        /* buffered data counts toward final output */
+        byte[] part = cipher.update(new byte[40]);
+        int produced = xtsLen(part);
+        assertEquals("update() holds back one block when streaming",
+            FeatureDetect.AesXtsStreamEnabled() ? Aes.BLOCK_SIZE : 0,
+            produced);
+        assertEquals(40 - produced + 8, cipher.getOutputSize(8));
+        byte[] tail = cipher.doFinal(new byte[8]);
+        assertEquals(40 - produced + 8, tail.length);
+
+        cipher.init(Cipher.DECRYPT_MODE, key, iv);
+        assertEquals(48, cipher.getOutputSize(48));
+    }
+
+    @Test
+    public void testAesXtsByteBuffer()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               NoSuchPaddingException, InvalidKeyException,
+               IllegalBlockSizeException, InvalidAlgorithmParameterException,
+               BadPaddingException, ShortBufferException {
+
+        if (!enabledJCEAlgos.contains("AES/XTS/NoPadding")) {
+            /* algorithm not enabled */
+            return;
+        }
+
+        Cipher cipher = Cipher.getInstance("AES/XTS/NoPadding", jceProvider);
+        SecretKeySpec key = new SecretKeySpec(XTS_KEY_128_3, "AES");
+        IvParameterSpec iv = new IvParameterSpec(XTS_IV_128_3);
+
+        ByteBuffer input = ByteBuffer.allocateDirect(XTS_PT_128_3.length);
+        ByteBuffer output = ByteBuffer.allocateDirect(XTS_PT_128_3.length);
+        ByteBuffer decrypted =
+            ByteBuffer.allocateDirect(XTS_PT_128_3.length);
+
+        input.put(XTS_PT_128_3);
+        input.flip();
+
+        cipher.init(Cipher.ENCRYPT_MODE, key, iv);
+        assertEquals(XTS_PT_128_3.length, cipher.doFinal(input, output));
+        output.flip();
+        byte[] ct = new byte[output.remaining()];
+        output.get(ct);
+        assertArrayEquals("ByteBuffer AES-XTS encrypt failed",
+            XTS_CT_128_3, ct);
+
+        output.flip();
+        cipher.init(Cipher.DECRYPT_MODE, key, iv);
+        assertEquals(XTS_CT_128_3.length, cipher.doFinal(output, decrypted));
+        decrypted.flip();
+        byte[] pt = new byte[decrypted.remaining()];
+        decrypted.get(pt);
+        assertArrayEquals("ByteBuffer AES-XTS decrypt failed",
+            XTS_PT_128_3, pt);
+
+        /* heap ByteBuffers via update() + doFinal() */
+        ByteBuffer hin = ByteBuffer.wrap(XTS_PT_128_3.clone());
+        ByteBuffer hout = ByteBuffer.allocate(XTS_PT_128_3.length);
+        cipher.init(Cipher.ENCRYPT_MODE, key, iv);
+        int n = cipher.update(hin, hout);
+        n += cipher.doFinal(hin, hout);
+        assertEquals(XTS_PT_128_3.length, n);
+        assertArrayEquals("heap ByteBuffer AES-XTS encrypt failed",
+            XTS_CT_128_3, hout.array());
+
+        /* direct ByteBuffers via update() + doFinal() */
+        ByteBuffer din = ByteBuffer.allocateDirect(XTS_PT_128_3.length);
+        ByteBuffer dout = ByteBuffer.allocateDirect(XTS_PT_128_3.length);
+        din.put(XTS_PT_128_3);
+        din.flip();
+        cipher.init(Cipher.ENCRYPT_MODE, key, iv);
+        n = cipher.update(din, dout);
+        n += cipher.doFinal(din, dout);
+        assertEquals(XTS_PT_128_3.length, n);
+        dout.flip();
+        byte[] dct = new byte[dout.remaining()];
+        dout.get(dct);
+        assertArrayEquals("direct ByteBuffer AES-XTS encrypt failed",
+            XTS_CT_128_3, dct);
+
+        /* output too small */
+        ByteBuffer in2 = ByteBuffer.allocateDirect(XTS_PT_128_3.length);
+        ByteBuffer small =
+            ByteBuffer.allocateDirect(XTS_PT_128_3.length - 1);
+        in2.put(XTS_PT_128_3);
+        in2.flip();
+        cipher.init(Cipher.ENCRYPT_MODE, key, iv);
+        try {
+            cipher.doFinal(in2, small);
+            fail("doFinal() into short ByteBuffer should throw");
+        } catch (ShortBufferException e) {
+            /* expected */
+        }
+    }
+
+    @Test
+    public void testAesXtsUpdateWithOutputBuffer()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               NoSuchPaddingException, InvalidKeyException,
+               IllegalBlockSizeException, InvalidAlgorithmParameterException,
+               BadPaddingException, ShortBufferException {
+
+        if (!enabledJCEAlgos.contains("AES/XTS/NoPadding")) {
+            /* algorithm not enabled */
+            return;
+        }
+
+        boolean stream = FeatureDetect.AesXtsStreamEnabled();
+        Cipher cipher = Cipher.getInstance("AES/XTS/NoPadding", jceProvider);
+        SecretKeySpec key = new SecretKeySpec(XTS_KEY_128_3, "AES");
+        IvParameterSpec iv = new IvParameterSpec(XTS_IV_128_3);
+        byte[] out = new byte[XTS_CT_128_3.length];
+        int twoBlocks = 2 * Aes.BLOCK_SIZE;
+
+        /* output sized exactly to what update() produces */
+        cipher.init(Cipher.ENCRYPT_MODE, key, iv);
+        byte[] first = new byte[stream ? Aes.BLOCK_SIZE : 0];
+        int n = cipher.update(XTS_PT_128_3, 0, twoBlocks, first, 0);
+        assertEquals(stream ? Aes.BLOCK_SIZE : 0, n);
+        System.arraycopy(first, 0, out, 0, n);
+
+        int m = cipher.doFinal(XTS_PT_128_3, twoBlocks,
+            XTS_PT_128_3.length - twoBlocks, out, n);
+        assertEquals(XTS_CT_128_3.length - n, m);
+        assertArrayEquals("AES-XTS update/doFinal with output buffer failed",
+            XTS_CT_128_3, out);
+
+        /* too small output buffers */
+        if (stream) {
+            cipher.init(Cipher.ENCRYPT_MODE, key, iv);
+            try {
+                cipher.update(XTS_PT_128_3, 0, twoBlocks,
+                    new byte[Aes.BLOCK_SIZE - 1], 0);
+                fail("update() into short buffer should throw");
+            } catch (ShortBufferException e) {
+                /* expected */
+            }
+        }
+        cipher.init(Cipher.ENCRYPT_MODE, key, iv);
+        try {
+            cipher.doFinal(XTS_PT_128_3, 0, XTS_PT_128_3.length,
+                new byte[XTS_PT_128_3.length - 1], 0);
+            fail("doFinal() into too small buffer should throw");
+        } catch (ShortBufferException e) {
+            /* expected */
+        }
+
+        /* blocks already buffered, a 1 byte update() then outputs a block
+         * and the output size check must account for the buffered data */
+        cipher.init(Cipher.ENCRYPT_MODE, key, iv);
+        assertEquals(0, cipher.update(XTS_PT_128_3, 0, twoBlocks - 1,
+            first, 0));
+        n = cipher.update(XTS_PT_128_3, twoBlocks - 1, 1, first, 0);
+        assertEquals(stream ? Aes.BLOCK_SIZE : 0, n);
+        System.arraycopy(first, 0, out, 0, n);
+        m = cipher.doFinal(XTS_PT_128_3, twoBlocks,
+            XTS_PT_128_3.length - twoBlocks, out, n);
+        assertEquals(XTS_CT_128_3.length - n, m);
+        assertArrayEquals(XTS_CT_128_3, out);
+
+        if (stream) {
+            cipher.init(Cipher.ENCRYPT_MODE, key, iv);
+            cipher.update(XTS_PT_128_3, 0, twoBlocks - 1);
+            try {
+                cipher.update(XTS_PT_128_3, twoBlocks - 1, 1,
+                    new byte[Aes.BLOCK_SIZE - 1], 0);
+                fail("1 byte update() into short buffer should throw");
+            } catch (ShortBufferException e) {
+                /* expected */
+            }
+        }
+    }
+
+    @Test
+    public void testAesXtsDoFinalResetsState()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               NoSuchPaddingException, InvalidKeyException,
+               IllegalBlockSizeException, InvalidAlgorithmParameterException,
+               BadPaddingException {
+
+        if (!enabledJCEAlgos.contains("AES/XTS/NoPadding")) {
+            /* algorithm not enabled */
+            return;
+        }
+
+        Cipher cipher = Cipher.getInstance("AES/XTS/NoPadding", jceProvider);
+        SecretKeySpec key = new SecretKeySpec(XTS_KEY_256, "AES");
+        IvParameterSpec iv = new IvParameterSpec(XTS_IV_256);
+
+        /* doFinal() resets to init state, repeating gives same result */
+        cipher.init(Cipher.ENCRYPT_MODE, key, iv);
+        assertArrayEquals(XTS_CT_256, cipher.doFinal(XTS_PT_256));
+        assertArrayEquals(XTS_CT_256, cipher.doFinal(XTS_PT_256));
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] head = cipher.update(XTS_PT_256, 0, 20);
+        if (head != null) {
+            bos.write(head, 0, head.length);
+        }
+        byte[] rest = cipher.doFinal(XTS_PT_256, 20, XTS_PT_256.length - 20);
+        bos.write(rest, 0, rest.length);
+        assertArrayEquals(XTS_CT_256, bos.toByteArray());
+        assertArrayEquals(XTS_IV_256, cipher.getIV());
+
+        cipher.init(Cipher.DECRYPT_MODE, key, iv);
+        assertArrayEquals(XTS_PT_256, cipher.doFinal(XTS_CT_256));
+        assertArrayEquals(XTS_PT_256, cipher.doFinal(XTS_CT_256));
+    }
+
+    @Test
+    public void testAesXtsWrapUnwrap()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               NoSuchPaddingException, InvalidKeyException,
+               IllegalBlockSizeException, InvalidAlgorithmParameterException {
+
+        if (!enabledJCEAlgos.contains("AES/XTS/NoPadding")) {
+            /* algorithm not enabled */
+            return;
+        }
+
+        Cipher cipher = Cipher.getInstance("AES/XTS/NoPadding", jceProvider);
+        SecretKeySpec key = new SecretKeySpec(XTS_KEY_256, "AES");
+        IvParameterSpec iv = new IvParameterSpec(XTS_IV_256);
+        byte[] raw = new byte[Aes.KEY_SIZE_256];
+        secureRandom.nextBytes(raw);
+        SecretKeySpec toWrap = new SecretKeySpec(raw, "AES");
+
+        cipher.init(Cipher.WRAP_MODE, key, iv);
+        byte[] wrapped = cipher.wrap(toWrap);
+        assertEquals(raw.length, wrapped.length);
+        assertFalse(Arrays.equals(raw, wrapped));
+
+        cipher.init(Cipher.UNWRAP_MODE, key, iv);
+        Key unwrapped = cipher.unwrap(wrapped, "AES", Cipher.SECRET_KEY);
+        assertArrayEquals("AES-XTS wrap/unwrap round trip failed",
+            raw, unwrapped.getEncoded());
+    }
+
+    @Test
+    public void testAesXtsPaddingRejected()
+        throws NoSuchProviderException {
+
+        if (!enabledJCEAlgos.contains("AES/XTS/NoPadding")) {
+            /* algorithm not enabled */
+            return;
+        }
+
+        try {
+            Cipher.getInstance("AES/XTS/PKCS5Padding", jceProvider);
+            fail("AES/XTS/PKCS5Padding should not be available");
+        } catch (NoSuchAlgorithmException e) {
+            /* expected */
+        } catch (NoSuchPaddingException e) {
+            /* expected */
+        }
+    }
+
+    @Test
+    public void testAesXtsAliases()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               NoSuchPaddingException, InvalidKeyException,
+               IllegalBlockSizeException, InvalidAlgorithmParameterException,
+               BadPaddingException {
+
+        if (!enabledJCEAlgos.contains("AES/XTS/NoPadding")) {
+            /* algorithm not enabled */
+            return;
+        }
+
+        Cipher cipher =
+            Cipher.getInstance("AES_128/XTS/NoPadding", jceProvider);
+        cipher.init(Cipher.ENCRYPT_MODE,
+            new SecretKeySpec(XTS_KEY_128, "AES"),
+            new IvParameterSpec(XTS_IV_128));
+        assertArrayEquals(XTS_CT_128, cipher.doFinal(XTS_PT_128));
+
+        cipher = Cipher.getInstance("AES_256/XTS/NoPadding", jceProvider);
+        cipher.init(Cipher.ENCRYPT_MODE,
+            new SecretKeySpec(XTS_KEY_256, "AES"),
+            new IvParameterSpec(XTS_IV_256));
+        assertArrayEquals(XTS_CT_256, cipher.doFinal(XTS_PT_256));
+    }
+
+    @Test
+    public void testAesXtsThreaded() throws InterruptedException {
+        if (!enabledJCEAlgos.contains("AES/XTS/NoPadding")) {
+            /* algorithm not enabled */
+            return;
+        }
+
+        int numThreads = 50;
+        ExecutorService service = Executors.newFixedThreadPool(numThreads);
+        final CountDownLatch latch = new CountDownLatch(numThreads);
+        final LinkedBlockingQueue<Integer> results =
+            new LinkedBlockingQueue<>();
+        final LinkedBlockingQueue<String> errors =
+            new LinkedBlockingQueue<>();
+
+        for (int i = 0; i < numThreads; i++) {
+            service.submit(new Runnable() {
+                @Override
+                public void run() {
+                    int ret = 0;
+
+                    try {
+                        Cipher cipher = Cipher.getInstance(
+                            "AES/XTS/NoPadding", jceProvider);
+                        SecretKeySpec keySpec =
+                            new SecretKeySpec(XTS_KEY_256, "AES");
+                        IvParameterSpec ivSpec =
+                            new IvParameterSpec(XTS_IV_256);
+
+                        for (int j = 0; j < 10; j++) {
+                            cipher.init(Cipher.ENCRYPT_MODE, keySpec, ivSpec);
+                            byte[] ciphertext = cipher.doFinal(XTS_PT_256);
+                            if (!Arrays.equals(XTS_CT_256, ciphertext)) {
+                                ret = 1;
+                            }
+
+                            cipher.init(Cipher.DECRYPT_MODE, keySpec, ivSpec);
+                            byte[] decrypted = cipher.doFinal(ciphertext);
+                            if (!Arrays.equals(XTS_PT_256, decrypted)) {
+                                ret = 1;
+                            }
+                        }
+
+                    } catch (Exception e) {
+                        errors.add(e.toString());
+                        ret = 1;
+                    }
+
+                    results.add(ret);
+                    latch.countDown();
+                }
+            });
+        }
+
+        latch.await();
+        service.shutdown();
+
+        Iterator<Integer> listIterator = results.iterator();
+        while (listIterator.hasNext()) {
+            Integer cur = listIterator.next();
+            if (cur == 1) {
+                fail("Threading error in AES-XTS Cipher thread test: " +
+                    (errors.isEmpty() ? "output mismatch" : errors.peek()));
             }
         }
     }
@@ -4439,13 +6790,14 @@ public class WolfCryptCipherTest {
 
         try {
             ciph.doFinal();
-            fail("Cipher.doFinal should throw exception when data " +
-                 "is larger than RSA key size");
-        } catch (WolfCryptException | IllegalBlockSizeException e) {
+            fail("Cipher.doFinal should throw IllegalBlockSizeException " +
+                 "when data is larger than RSA key size");
+        } catch (IllegalBlockSizeException e) {
             /* expected */
         }
 
         /* PUBLIC DECRYPT */
+        /* Input that is too big must throw IllegalBlockSizeException */
         ciph.init(Cipher.DECRYPT_MODE, pub);
 
         tmp = ciph.update(inputA);
@@ -4458,9 +6810,9 @@ public class WolfCryptCipherTest {
 
         try {
             ciph.doFinal();
-            fail("Cipher.doFinal should throw exception when data " +
-                 "is larger than RSA key size");
-        } catch (WolfCryptException | IllegalBlockSizeException e) {
+            fail("Cipher.doFinal should throw IllegalBlockSizeException " +
+                 "when data is larger than RSA key size");
+        } catch (IllegalBlockSizeException e) {
             /* expected */
         }
 
@@ -4477,13 +6829,14 @@ public class WolfCryptCipherTest {
 
         try {
             ciph.doFinal();
-            fail("Cipher.doFinal should throw exception when data " +
-                 "is larger than RSA key size");
-        } catch (WolfCryptException | IllegalBlockSizeException e) {
+            fail("Cipher.doFinal should throw IllegalBlockSizeException " +
+                 "when data is larger than RSA key size");
+        } catch (IllegalBlockSizeException e) {
             /* expected */
         }
 
         /* PRIVATE DECRYPT */
+       /* Input too big must throw IllegalBlockSizeException */
         ciph.init(Cipher.DECRYPT_MODE, priv);
 
         tmp = ciph.update(inputA);
@@ -4496,9 +6849,33 @@ public class WolfCryptCipherTest {
 
         try {
             ciph.doFinal();
-            fail("Cipher.doFinal should throw exception when data " +
-                 "is larger than RSA key size");
-        } catch (WolfCryptException | IllegalBlockSizeException e) {
+            fail("Cipher.doFinal should throw IllegalBlockSizeException " +
+                 "when data is larger than RSA key size");
+        } catch (IllegalBlockSizeException e) {
+            /* expected */
+        }
+
+        /* Encrypt limit is k - 11 bytes, failure clears buffered data */
+        for (Key key : new Key[] {pub, priv}) {
+            ciph.init(Cipher.ENCRYPT_MODE, key);
+            ciph.update(new byte[246]);
+            try {
+                ciph.doFinal();
+                fail("Encrypt over 245 bytes should throw " +
+                     "IllegalBlockSizeException");
+            } catch (IllegalBlockSizeException e) {
+                /* expected */
+            }
+            assertEquals(256, ciph.doFinal(new byte[245]).length);
+        }
+
+        /* Wrapping a key over the limit throws InvalidKeyException */
+        ciph.init(Cipher.WRAP_MODE, pub);
+        try {
+            ciph.wrap(new SecretKeySpec(new byte[246], "AES"));
+            fail("Wrapping key over 245 bytes should throw " +
+                 "InvalidKeyException");
+        } catch (InvalidKeyException e) {
             /* expected */
         }
     }
@@ -4640,6 +7017,100 @@ public class WolfCryptCipherTest {
         testRSAInterop("RSA/ECB/PKCS1Padding");
     }
 
+    /**
+     * Regression test for RSA/ECB/PKCS1Padding decrypt behavior when the
+     * wrong private key is supplied. The ciphertext, when decrypted with the
+     * wrong private key, returns native RSA_BUFFER_E ("RSA buffer error,
+     * output too small or input too big").
+     *
+     * Cipher doFinal() in DECRYPT_MODE with PKCS#1 v1.5 padding must throw
+     * BadPaddingException when the decrypted block fails the PKCS#1 unpad
+     * check.
+     */
+    @Test
+    public void testRSADecryptWrongKeyBufferError()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               NoSuchPaddingException, InvalidKeyException,
+               IllegalBlockSizeException {
+
+        Cipher dec;
+
+        if (!enabledJCEAlgos.contains("RSA/ECB/PKCS1Padding")) {
+            return;
+        }
+
+        dec = Cipher.getInstance("RSA/ECB/PKCS1Padding", jceProvider);
+        dec.init(Cipher.DECRYPT_MODE, wrongRSAPrivateKey);
+
+        try {
+            dec.doFinal(CIPHERTEXT_BUFFER_E);
+            fail("Decrypt with wrong RSA private key should throw " +
+                "BadPaddingException");
+        } catch (BadPaddingException e) {
+            /* Expected per JCE Cipher contract */
+        }
+    }
+
+    /**
+     * Regression test for the RSA_OUT_OF_RANGE_E native error path.
+     * When the ciphertext (as integer) exceeds the (wrong) key's modulus,
+     * native wc_RsaPrivateDecrypt() rejects up front instead of failing in
+     * the PKCS#1 unpad check. Must throw BadPaddingException.
+     */
+    @Test
+    public void testRSADecryptWrongKeyOutOfRange()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               NoSuchPaddingException, InvalidKeyException,
+               IllegalBlockSizeException {
+
+        Cipher dec;
+
+        if (!enabledJCEAlgos.contains("RSA/ECB/PKCS1Padding")) {
+            return;
+        }
+
+        dec = Cipher.getInstance("RSA/ECB/PKCS1Padding", jceProvider);
+        dec.init(Cipher.DECRYPT_MODE, wrongRSAPrivateKey);
+
+        try {
+            dec.doFinal(CIPHERTEXT_OUT_OF_RANGE);
+            fail("Decrypt of out-of-range ciphertext should throw " +
+                "BadPaddingException");
+        } catch (BadPaddingException e) {
+            /* Expected per JCE Cipher contract */
+        }
+    }
+
+    /**
+     * Regression test for RSA/ECB/PKCS1Padding decrypt with a ciphertext
+     * whose leading 0x00 byte has been stripped (input shorter than modulus).
+     */
+    @Test
+    public void testRSADecryptAcceptsStrippedLeadingZeros()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               NoSuchPaddingException, InvalidKeyException,
+               IllegalBlockSizeException, BadPaddingException {
+
+        Cipher dec;
+        byte[] recovered;
+
+        if (!enabledJCEAlgos.contains("RSA/ECB/PKCS1Padding")) {
+            return;
+        }
+
+        /* Sanity check that ciphertext is shorter than modulus */
+        assertTrue("Pinned ciphertext should be shorter than 256 bytes",
+            CIPHERTEXT_LZS.length < 256);
+
+        dec = Cipher.getInstance("RSA/ECB/PKCS1Padding", jceProvider);
+        dec.init(Cipher.DECRYPT_MODE, wrongRSAPrivateKey);
+
+        recovered = dec.doFinal(CIPHERTEXT_LZS);
+
+        assertArrayEquals("Decrypted plaintext should match the original",
+            PLAINTEXT_LZS, recovered);
+    }
+
     @Test
     public void testRSAWrapUnwrapSecretKey()
         throws NoSuchProviderException, NoSuchAlgorithmException,
@@ -4718,6 +7189,68 @@ public class WolfCryptCipherTest {
             assertArrayEquals(
                 "Unwrapped AES-" + (keySize * 8) + " key should match original",
                 originalKey.getEncoded(), unwrappedKey.getEncoded());
+        }
+    }
+
+    /**
+     * Test that RSA PKCS#1 v1.5 unwrap reports every failure with the same
+     * exception type and message.
+     */
+    @Test
+    public void testRSAUnwrapFailuresAreNotDistinguishable()
+        throws Exception {
+
+        if (!enabledJCEAlgos.contains("RSA/ECB/PKCS1Padding")) {
+            return;
+        }
+
+        assertNotNull("RSA key pair was not generated", rsaPair);
+
+        byte[] raw = new byte[16];
+        secureRandom.nextBytes(raw);
+        SecretKeySpec key = new SecretKeySpec(raw, "AES");
+
+        Cipher wrap = Cipher.getInstance("RSA/ECB/PKCS1Padding", jceProvider);
+        wrap.init(Cipher.WRAP_MODE, rsaPair.getPublic());
+        byte[] wrapped = wrap.wrap(key);
+        int modSize = wrapped.length;
+
+        /* Confirm a valid wrapped key still unwraps. */
+        Cipher ok = Cipher.getInstance("RSA/ECB/PKCS1Padding", jceProvider);
+        ok.init(Cipher.UNWRAP_MODE, rsaPair.getPrivate());
+        Key unwrapped = ok.unwrap(wrapped, "AES", Cipher.SECRET_KEY);
+        assertArrayEquals(raw, unwrapped.getEncoded());
+
+        /* Distinct, deterministic failure inputs: an over-length input that
+         * fails structurally, a modulus-sized input that fails the padding
+         * check, and an under-length input. */
+        byte[] over = new byte[modSize + 1];
+        byte[] padFail = new byte[modSize];
+        byte[] under = new byte[modSize - 1];
+
+        /* Every failure must surface the identical exception type and msg */
+        Set<String> outcomes = new HashSet<String>();
+        outcomes.add(rsaUnwrapFailure(over));
+        outcomes.add(rsaUnwrapFailure(padFail));
+        outcomes.add(rsaUnwrapFailure(under));
+
+        assertEquals("RSA unwrap failures must not be distinguishable: " +
+            outcomes, 1, outcomes.size());
+    }
+
+    private String rsaUnwrapFailure(byte[] wrapped) throws Exception {
+
+        Cipher c = Cipher.getInstance("RSA/ECB/PKCS1Padding", jceProvider);
+        c.init(Cipher.UNWRAP_MODE, rsaPair.getPrivate());
+
+        try {
+            c.unwrap(wrapped, "AES", Cipher.SECRET_KEY);
+            fail("Malformed wrapped key must not unwrap successfully");
+
+            return "SUCCESS";
+
+        } catch (InvalidKeyException e) {
+            return e.getClass().getName() + ":" + e.getMessage();
         }
     }
 
@@ -5160,6 +7693,72 @@ public class WolfCryptCipherTest {
                           plaintext, decrypted);
     }
 
+    /*
+     * Test that AAD supplied over many updateAAD() calls produces the same
+     * result as a single call for AES-CCM, the second consumer of the
+     * incremental AAD accumulator.
+     */
+    @Test
+    public void testAesCcmChunkedAADMatchesSingle()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               NoSuchPaddingException, InvalidKeyException,
+               IllegalBlockSizeException, InvalidAlgorithmParameterException,
+               BadPaddingException {
+
+        if (!enabledJCEAlgos.contains("AES/CCM/NoPadding")) {
+            /* algorithm not enabled */
+            return;
+        }
+
+        byte[] key = {
+            (byte)0x2b, (byte)0x7e, (byte)0x15, (byte)0x16,
+            (byte)0x28, (byte)0xae, (byte)0xd2, (byte)0xa6,
+            (byte)0xab, (byte)0xf7, (byte)0x15, (byte)0x88,
+            (byte)0x09, (byte)0xcf, (byte)0x4f, (byte)0x3c
+        };
+        byte[] nonce = new byte[12];
+        byte[] aad = new byte[257];
+        byte[] plaintext = new byte[32];
+        for (int i = 0; i < nonce.length; i++) {
+            nonce[i] = (byte)(0x0B - i);
+        }
+        for (int i = 0; i < aad.length; i++) {
+            aad[i] = (byte)(i & 0xFF);
+        }
+        for (int i = 0; i < plaintext.length; i++) {
+            plaintext[i] = (byte)(0x5A ^ i);
+        }
+
+        SecretKeySpec keySpec = new SecretKeySpec(key, "AES");
+        GCMParameterSpec ccmSpec = new GCMParameterSpec(128, nonce);
+
+        /* Reference, AAD supplied in a single call */
+        Cipher c1 = Cipher.getInstance("AES/CCM/NoPadding", jceProvider);
+        c1.init(Cipher.ENCRYPT_MODE, keySpec, ccmSpec);
+        c1.updateAAD(aad);
+        byte[] single = c1.doFinal(plaintext);
+
+        /* AAD supplied one byte per call */
+        Cipher c2 = Cipher.getInstance("AES/CCM/NoPadding", jceProvider);
+        c2.init(Cipher.ENCRYPT_MODE, keySpec, ccmSpec);
+        for (int i = 0; i < aad.length; i++) {
+            c2.updateAAD(aad, i, 1);
+        }
+        byte[] chunked = c2.doFinal(plaintext);
+
+        assertArrayEquals(
+            "Chunked AAD must match single-call AAD", single, chunked);
+
+        /* Round trip decrypt with AAD split into 7-byte chunks */
+        Cipher dec = Cipher.getInstance("AES/CCM/NoPadding", jceProvider);
+        dec.init(Cipher.DECRYPT_MODE, keySpec, ccmSpec);
+        for (int i = 0; i < aad.length; i += 7) {
+            dec.updateAAD(aad, i, Math.min(7, aad.length - i));
+        }
+        byte[] recovered = dec.doFinal(chunked);
+        assertArrayEquals(plaintext, recovered);
+    }
+
     @Test
     public void testAesCcmNoPaddingWithUpdate()
         throws NoSuchProviderException, NoSuchAlgorithmException,
@@ -5373,31 +7972,260 @@ public class WolfCryptCipherTest {
                            e.getMessage().contains("nonce length"));
             }
 
-            /* Test nonce too long (16 bytes) */
-            byte[] longNonce = new byte[Aes.BLOCK_SIZE];
-            GCMParameterSpec longSpec = new GCMParameterSpec(128, longNonce);
+            /* Test nonce too long. The native layer only accepts a 7-13 byte
+             * nonce, so 14 through 17 byte nonces must be rejected at init
+             * rather than deferring the failure to doFinal(). */
+            for (int len = 14; len <= 17; len++) {
+                byte[] longNonce = new byte[len];
+                GCMParameterSpec longSpec =
+                    new GCMParameterSpec(128, longNonce);
 
-            try {
-                cipher.init(Cipher.ENCRYPT_MODE, keySpec, longSpec);
-                fail("Should reject nonce longer than 15 bytes");
-            } catch (InvalidAlgorithmParameterException e) {
-                assertTrue("Error message should mention nonce length",
-                           e.getMessage().contains("nonce length"));
+                try {
+                    cipher.init(Cipher.ENCRYPT_MODE, keySpec, longSpec);
+                    fail("Should reject nonce longer than 13 bytes, got " +
+                        len);
+                } catch (InvalidAlgorithmParameterException e) {
+                    assertTrue("Error message should mention nonce length",
+                        e.getMessage().contains("nonce length"));
+                }
             }
 
-            /* Test valid nonce lengths (7-15 bytes) */
-            for (int len = 7; len <= (Aes.BLOCK_SIZE - 1); len++) {
+            /* Test valid nonce lengths (7-13 bytes) */
+            for (int len = 7; len <= 13; len++) {
                 byte[] validNonce = new byte[len];
                 GCMParameterSpec validSpec =
                     new GCMParameterSpec(128, validNonce);
 
-                /* Should not throw exception */
+                /* Should not throw exception at init, and encryption should
+                 * succeed instead of failing at doFinal() */
                 cipher.init(Cipher.ENCRYPT_MODE, keySpec, validSpec);
+                cipher.doFinal("CCM nonce length test".getBytes());
             }
 
         } catch (Exception e) {
             fail("Unexpected exception in nonce length validation: " +
                 e.getMessage());
+        }
+    }
+
+    /**
+     * Verify parameterless AES-CCM init generates a native-acceptable nonce.
+     * A blockSize (16) byte nonce would be rejected by the native layer, so
+     * encryption must succeed at doFinal() and the reset path must rebuild a
+     * GCMParameterSpec for the generated nonce.
+     */
+    @Test
+    public void testAesCcmParameterlessInit() throws Exception {
+
+        if (!enabledJCEAlgos.contains("AES/CCM/NoPadding")) {
+            /* algorithm not enabled */
+            return;
+        }
+
+        byte[] keyBytes = {
+            (byte)0x2b, (byte)0x7e, (byte)0x15, (byte)0x16,
+            (byte)0x28, (byte)0xae, (byte)0xd2, (byte)0xa6,
+            (byte)0xab, (byte)0xf7, (byte)0x15, (byte)0x88,
+            (byte)0x09, (byte)0xcf, (byte)0x4f, (byte)0x3c
+        };
+        SecretKeySpec key = new SecretKeySpec(keyBytes, "AES");
+        byte[] plaintext = "CCM parameterless init test".getBytes();
+
+        /* Parameterless init generates a random nonce internally. This must
+         * be a valid CCM length so doFinal() succeeds instead of failing in
+         * the native layer. */
+        Cipher enc = Cipher.getInstance("AES/CCM/NoPadding", jceProvider);
+        enc.init(Cipher.ENCRYPT_MODE, key);
+        byte[] ciphertext = enc.doFinal(plaintext);
+
+        byte[] nonce = enc.getIV();
+        assertNotNull("CCM should expose a generated nonce", nonce);
+        assertTrue("Generated CCM nonce must be within 7-13 bytes, got " +
+            nonce.length, nonce.length >= 7 && nonce.length <= 13);
+
+        /* Roundtrip with the generated nonce. The first doFinal() above
+         * already exercised the auto-reset that runs at the end of an AEAD
+         * final, which for parameterless CCM must rebuild a GCMParameterSpec
+         * rather than an IvParameterSpec (wolfCryptSetIV() rejects the latter
+         * for CCM). If that reset path were broken the first doFinal() would
+         * have thrown, so no second encryption under the same nonce is done
+         * here. */
+        Cipher dec = Cipher.getInstance("AES/CCM/NoPadding", jceProvider);
+        dec.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, nonce));
+        assertArrayEquals("CCM parameterless roundtrip should match plaintext",
+            plaintext, dec.doFinal(ciphertext));
+    }
+
+    /**
+     * Verify parameterless AEAD init resets the tag length to the 128-bit
+     * default rather than carrying over a shorter tag length set by a previous
+     * init() on the same Cipher object.
+     */
+    @Test
+    public void testAesAeadParameterlessInitResetsTagLength()
+        throws Exception {
+
+        byte[] keyBytes = new byte[16];
+        java.util.Arrays.fill(keyBytes, (byte) 0x01);
+        SecretKeySpec key = new SecretKeySpec(keyBytes, "AES");
+
+        byte[] nonce = new byte[12];
+        java.util.Arrays.fill(nonce, (byte) 0x02);
+        byte[] plaintext = new byte[10];
+
+        if (enabledJCEAlgos.contains("AES/CCM/NoPadding")) {
+            Cipher ccm = Cipher.getInstance("AES/CCM/NoPadding", jceProvider);
+
+            /* First init with a 64-bit (8-byte) tag */
+            ccm.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(64, nonce));
+            assertEquals("Short tag should be in effect after explicit init",
+                10 + 8, ccm.getOutputSize(10));
+
+            /* Re-init parameterless, tag length must reset to 16 bytes */
+            ccm.init(Cipher.ENCRYPT_MODE, key);
+            assertEquals("Parameterless init should reset CCM tag to 16 bytes",
+                10 + 16, ccm.getOutputSize(10));
+            byte[] ct = ccm.doFinal(plaintext);
+            assertEquals("Parameterless CCM should produce a 16-byte tag",
+                plaintext.length + 16, ct.length);
+        }
+
+        if (enabledJCEAlgos.contains("AES/GCM/NoPadding")) {
+            Cipher gcm = Cipher.getInstance("AES/GCM/NoPadding", jceProvider);
+
+            /* First init with a 64-bit (8-byte) tag */
+            gcm.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(64, nonce));
+            assertEquals("Short tag should be in effect after explicit init",
+                10 + 8, gcm.getOutputSize(10));
+
+            /* Re-init parameterless, tag length must reset to 16 bytes */
+            gcm.init(Cipher.ENCRYPT_MODE, key);
+            assertEquals("Parameterless init should reset GCM tag to 16 bytes",
+                10 + 16, gcm.getOutputSize(10));
+            byte[] ct = gcm.doFinal(plaintext);
+            assertEquals("Parameterless GCM should produce a 16-byte tag",
+                plaintext.length + 16, ct.length);
+        }
+    }
+
+    @Test
+    public void testAesGcmTagLengthValidation() throws Exception {
+
+        if (!enabledJCEAlgos.contains("AES/GCM/NoPadding")) {
+            return;
+        }
+
+        byte[] key = new byte[16];
+        byte[] iv = new byte[12];
+        SecretKeySpec keySpec = new SecretKeySpec(key, "AES");
+
+        int[] truncatingTagBits = { 4, 100, 129 };
+        for (int tagBits : truncatingTagBits) {
+            Cipher cipher =
+                Cipher.getInstance("AES/GCM/NoPadding", jceProvider);
+            try {
+                cipher.init(Cipher.ENCRYPT_MODE, keySpec,
+                    new GCMParameterSpec(tagBits, iv));
+                fail("Should reject GCM tag length " + tagBits + " bits");
+            } catch (InvalidAlgorithmParameterException e) {
+                assertTrue("Error should mention tag length",
+                    e.getMessage().contains("tag length"));
+            }
+        }
+
+        /* Whole byte counts, so rejected below the JCE layer rather than at
+         * init. Only sizes over the AES block size are rejected on every
+         * build, minimum tag size enforcement varies by configuration. */
+        int[] unsupportedTagBits = { 256 };
+        for (int tagBits : unsupportedTagBits) {
+            Cipher cipher =
+                Cipher.getInstance("AES/GCM/NoPadding", jceProvider);
+            cipher.init(Cipher.ENCRYPT_MODE, keySpec,
+                new GCMParameterSpec(tagBits, iv));
+            try {
+                cipher.doFinal("test".getBytes());
+                fail("Should reject GCM tag length " + tagBits + " bits");
+            } catch (WolfCryptException | GeneralSecurityException e) {
+                /* expected */
+            }
+        }
+
+        byte[] plaintext = "GCM tag length test".getBytes();
+        int[] goodTagBits = { 96, 104, 112, 120, 128 };
+        for (int tagBits : goodTagBits) {
+            secureRandom.nextBytes(iv);
+            Cipher enc =
+                Cipher.getInstance("AES/GCM/NoPadding", jceProvider);
+            enc.init(Cipher.ENCRYPT_MODE, keySpec,
+                new GCMParameterSpec(tagBits, iv));
+            byte[] ct = enc.doFinal(plaintext);
+
+            Cipher dec =
+                Cipher.getInstance("AES/GCM/NoPadding", jceProvider);
+            dec.init(Cipher.DECRYPT_MODE, keySpec,
+                new GCMParameterSpec(tagBits, iv));
+            assertArrayEquals(plaintext, dec.doFinal(ct));
+        }
+    }
+
+    @Test
+    public void testAesCcmTagLengthValidation() throws Exception {
+
+        if (!enabledJCEAlgos.contains("AES/CCM/NoPadding")) {
+            return;
+        }
+
+        byte[] key = new byte[16];
+        byte[] nonce = new byte[12];
+        SecretKeySpec keySpec = new SecretKeySpec(key, "AES");
+
+        int[] truncatingTagBits = { 4, 100, 129 };
+        for (int tagBits : truncatingTagBits) {
+            Cipher cipher =
+                Cipher.getInstance("AES/CCM/NoPadding", jceProvider);
+            try {
+                cipher.init(Cipher.ENCRYPT_MODE, keySpec,
+                    new GCMParameterSpec(tagBits, nonce));
+                fail("Should reject CCM tag length " + tagBits + " bits");
+            } catch (InvalidAlgorithmParameterException e) {
+                assertTrue("Error should mention tag length",
+                    e.getMessage().contains("tag length"));
+            }
+        }
+
+        /* Whole byte counts, so rejected below the JCE layer rather than at
+         * init. Only sizes over the AES block size are rejected on every
+         * build, the RFC 3610 set is not enforced in all FIPS bundles. */
+        int[] unsupportedTagBits = { 256 };
+        for (int tagBits : unsupportedTagBits) {
+            Cipher cipher =
+                Cipher.getInstance("AES/CCM/NoPadding", jceProvider);
+            cipher.init(Cipher.ENCRYPT_MODE, keySpec,
+                new GCMParameterSpec(tagBits, nonce));
+            try {
+                cipher.doFinal("test".getBytes());
+                fail("Should reject CCM tag length " + tagBits + " bits");
+            } catch (WolfCryptException | GeneralSecurityException e) {
+                /* expected */
+            }
+        }
+
+        /* 32-bit tags are valid for CCM, unlike GCM */
+        byte[] plaintext = "CCM tag length test".getBytes();
+        int[] goodTagBits = { 32, 64, 96, 128 };
+        for (int tagBits : goodTagBits) {
+            secureRandom.nextBytes(nonce);
+            Cipher enc =
+                Cipher.getInstance("AES/CCM/NoPadding", jceProvider);
+            enc.init(Cipher.ENCRYPT_MODE, keySpec,
+                new GCMParameterSpec(tagBits, nonce));
+            byte[] ct = enc.doFinal(plaintext);
+
+            Cipher dec =
+                Cipher.getInstance("AES/CCM/NoPadding", jceProvider);
+            dec.init(Cipher.DECRYPT_MODE, keySpec,
+                new GCMParameterSpec(tagBits, nonce));
+            assertArrayEquals(plaintext, dec.doFinal(ct));
         }
     }
 
@@ -5420,6 +8248,11 @@ public class WolfCryptCipherTest {
                 continue;
             }
 
+            /* Skip AES Key Wrap, IV is a fixed integrity check value (not
+             * random) and it rejects the data sizes used below. */
+            if (mode.contains("Wrap") || mode.contains("KW")) {
+                continue;
+            }
 
             /* Skip 3DES if not compiled in */
             if (mode.startsWith("DESede") && !FeatureDetect.Des3Enabled()) {
@@ -5442,18 +8275,22 @@ public class WolfCryptCipherTest {
         SecretKeySpec keySpec;
         int[] testSizes = {16, 32, 100, 1601, 1602, 1603};
 
-        /* Generate test key */
-        if (algorithm.startsWith("AES")) {
+        /* fill key before SecretKeySpec copies it */
+        if (algorithm.contains("/XTS/")) {
+            /* AES-XTS needs 32 bytes with differing halves */
+            key = xtsRandomKey(AesXts.KEY_SIZE_128);
+            keySpec = new SecretKeySpec(key, "AES");
+        } else if (algorithm.startsWith("AES")) {
             key = new byte[16]; /* AES-128 */
+            secureRandom.nextBytes(key);
             keySpec = new SecretKeySpec(key, "AES");
         } else if (algorithm.startsWith("DESede")) {
             key = new byte[24]; /* 3DES */
+            secureRandom.nextBytes(key);
             keySpec = new SecretKeySpec(key, "DESede");
         } else {
             return; /* Unsupported algorithm */
         }
-
-        secureRandom.nextBytes(key);
 
         /* Generate test data of various sizes to ensure robustness */
         for (int dataSize : testSizes) {
@@ -5904,8 +8741,11 @@ public class WolfCryptCipherTest {
         assertEquals("GCM should include auth tag",
                     plaintext.length + 16, bytesWritten);
 
-        /* Compare with byte array result */
-        byte[] expected = cipher.doFinal(plaintext);
+        /* Compare with byte array result. Use separate Cipher instance, since
+         * GCM forbids reusing same key/IV for second encryption. */
+        Cipher cipher2 = Cipher.getInstance("AES/GCM/NoPadding", jceProvider);
+        cipher2.init(Cipher.ENCRYPT_MODE, keySpec, gcmSpec);
+        byte[] expected = cipher2.doFinal(plaintext);
         outputBuf.flip();
         byte[] result = new byte[bytesWritten];
         outputBuf.get(result);
@@ -5957,6 +8797,11 @@ public class WolfCryptCipherTest {
         /* Test AES-OFB mode */
         if (enabledJCEAlgos.contains("AES/OFB/NoPadding")) {
             testGetParametersAesOfb();
+        }
+
+        /* Test AES-CTS mode */
+        if (enabledJCEAlgos.contains("AES/CTS/NoPadding")) {
+            testGetParametersAesCts();
         }
 
         /* Test 3DES-CBC mode */
@@ -6206,6 +9051,45 @@ public class WolfCryptCipherTest {
         }
     }
 
+    private void testGetParametersAesCts()
+        throws NoSuchAlgorithmException, NoSuchProviderException,
+               InvalidKeyException, InvalidAlgorithmParameterException,
+               NoSuchPaddingException {
+
+        byte[] keyBytes = new byte[Aes.BLOCK_SIZE];
+        byte[] ivBytes = new byte[Aes.BLOCK_SIZE];
+        secureRandom.nextBytes(keyBytes);
+        secureRandom.nextBytes(ivBytes);
+
+        SecretKeySpec key = new SecretKeySpec(keyBytes, "AES");
+        IvParameterSpec iv = new IvParameterSpec(ivBytes);
+
+        Cipher cipher = Cipher.getInstance("AES/CTS/NoPadding", jceProvider);
+        cipher.init(Cipher.ENCRYPT_MODE, key, iv);
+
+        AlgorithmParameters params = cipher.getParameters();
+        assertNotNull("AES/CTS/NoPadding should return AlgorithmParameters",
+            params);
+        assertEquals("Algorithm should be AES", "AES", params.getAlgorithm());
+
+        try {
+            assertArrayEquals("IV should match", ivBytes,
+                params.getParameterSpec(IvParameterSpec.class).getIV());
+
+            /* A provider generated IV is returned the same way */
+            cipher.init(Cipher.ENCRYPT_MODE, key);
+            params = cipher.getParameters();
+            assertNotNull("AES/CTS/NoPadding should return generated IV",
+                params);
+            assertArrayEquals("IV should match getIV()", cipher.getIV(),
+                params.getParameterSpec(IvParameterSpec.class).getIV());
+
+        } catch (InvalidParameterSpecException e) {
+            fail("Should be able to extract IvParameterSpec: " +
+                 e.getMessage());
+        }
+    }
+
     private void testGetParametersDesEdeCbc()
         throws NoSuchAlgorithmException, NoSuchProviderException,
                InvalidKeyException, InvalidAlgorithmParameterException,
@@ -6278,24 +9162,123 @@ public class WolfCryptCipherTest {
     }
 
     /*
-     * Test that getParameters() returns null when cipher is not initialized
+     * Test getParameters() before init(). IV modes return a random IV like
+     * SunJCE, AES-GCM returns null.
      */
     @Test
     public void testGetParametersUninitializedCipher()
         throws NoSuchAlgorithmException, NoSuchProviderException,
-               NoSuchPaddingException {
+               NoSuchPaddingException, InvalidKeyException,
+               InvalidAlgorithmParameterException,
+               InvalidParameterSpecException, IllegalBlockSizeException,
+               BadPaddingException {
 
-        if (!enabledJCEAlgos.contains("AES/CBC/NoPadding")) {
-            /* skip if AES is not enabled */
+        String[] ivAlgos = {
+            "AES/CBC/NoPadding",
+            "AES/CBC/PKCS5Padding",
+            "AES/CTR/NoPadding",
+            "AES/OFB/NoPadding",
+            "AES/CTS/NoPadding",
+            "AES/CFB/NoPadding",
+            "AES/CFB8/NoPadding",
+            "AES/CFB1/NoPadding"
+        };
+        SecretKeySpec key = new SecretKeySpec(new byte[16], "AES");
+        Cipher cipher;
+        AlgorithmParameters params;
+        byte[] iv;
+
+        if (!FeatureDetect.AesEnabled() || !FeatureDetect.Aes128Enabled()) {
             return;
         }
 
-        Cipher cipher = Cipher.getInstance("AES/CBC/NoPadding", jceProvider);
-        /* Don't initialize the cipher */
+        for (String algo : ivAlgos) {
+            if (!enabledJCEAlgos.contains(algo)) {
+                continue;
+            }
 
-        java.security.AlgorithmParameters params = cipher.getParameters();
-        assertNull("Uninitialized cipher should return null parameters",
-            params);
+            cipher = Cipher.getInstance(algo, jceProvider);
+            params = cipher.getParameters();
+            assertNotNull(algo + " getParameters() before init() should " +
+                "return default parameters", params);
+            iv = params.getParameterSpec(IvParameterSpec.class).getIV();
+            assertEquals(algo + " default IV length", 16, iv.length);
+
+            /* Default IV is random and not stored */
+            assertFalse(algo + " default IV should change between calls",
+                Arrays.equals(iv, cipher.getParameters()
+                    .getParameterSpec(IvParameterSpec.class).getIV()));
+            assertNull(algo + " getIV() before init()", cipher.getIV());
+
+            cipher.init(Cipher.DECRYPT_MODE, key, params);
+            assertArrayEquals(algo + " init(getParameters()) IV", iv,
+                cipher.getIV());
+        }
+
+        if (enabledJCEAlgos.contains("AES/GCM/NoPadding")) {
+            byte[] pt = "getParameters() before init".getBytes();
+            Cipher enc = Cipher.getInstance("AES/GCM/NoPadding", jceProvider);
+            Cipher dec = Cipher.getInstance("AES/GCM/NoPadding", jceProvider);
+
+            /* null keeps encrypt init on the internal IV path */
+            assertNull("AES-GCM getParameters() before init() should be null",
+                enc.getParameters());
+
+            /* OpenJDK TestCipherMode pattern */
+            enc.init(Cipher.ENCRYPT_MODE, key, enc.getParameters());
+            assertEquals(12, enc.getIV().length);
+            dec.init(Cipher.DECRYPT_MODE, key, dec.getParameters());
+            assertEquals(12, dec.getIV().length);
+
+            byte[] ct = enc.doFinal(pt);
+            dec.init(Cipher.DECRYPT_MODE, key, enc.getParameters());
+            assertArrayEquals(pt, dec.doFinal(ct));
+        }
+
+        if (enabledJCEAlgos.contains("AES/ECB/NoPadding")) {
+            cipher = Cipher.getInstance("AES/ECB/NoPadding", jceProvider);
+            assertNull("AES-ECB getParameters() should be null",
+                cipher.getParameters());
+        }
+
+        /* No SunJCE equivalent, stay null */
+        for (String algo : new String[] {
+            "AES/XTS/NoPadding", "AES/CCM/NoPadding" }) {
+            if (enabledJCEAlgos.contains(algo)) {
+                cipher = Cipher.getInstance(algo, jceProvider);
+                assertNull(algo + " getParameters() before init() should " +
+                    "be null", cipher.getParameters());
+            }
+        }
+    }
+
+    /*
+     * Test DESede/CBC getParameters() before init(). Needs DESede
+     * AlgorithmParameters from another provider.
+     */
+    @Test
+    public void testGetParametersUninitializedDesEde()
+        throws NoSuchAlgorithmException, NoSuchProviderException,
+               NoSuchPaddingException, InvalidParameterSpecException {
+
+        if (!enabledJCEAlgos.contains("DESede/CBC/NoPadding")) {
+            return;
+        }
+
+        try {
+            AlgorithmParameters.getInstance("DESede");
+        } catch (NoSuchAlgorithmException e) {
+            return;
+        }
+
+        Cipher cipher = Cipher.getInstance("DESede/CBC/NoPadding",
+            jceProvider);
+        AlgorithmParameters params = cipher.getParameters();
+        assertNotNull("DESede/CBC getParameters() before init() should " +
+            "return default parameters", params);
+        assertEquals("DESede/CBC default IV length", 8,
+            params.getParameterSpec(IvParameterSpec.class).getIV().length);
+        assertNull(cipher.getIV());
     }
 
     /*
@@ -6543,6 +9526,9 @@ public class WolfCryptCipherTest {
         int[] tagLengths = {96, 104, 112, 120, 128};
 
         for (int tagLen : tagLengths) {
+            /* Use a fresh IV for each encryption, GCM forbids reusing same
+             * key+IV pair for more than one encryption. */
+            secureRandom.nextBytes(iv);
             GCMParameterSpec gcmSpec = new GCMParameterSpec(tagLen, iv);
             cipher.init(Cipher.ENCRYPT_MODE, keySpec, gcmSpec);
             byte[] ciphertext = cipher.doFinal(plaintext);
@@ -7014,8 +10000,12 @@ public class WolfCryptCipherTest {
         assertArrayEquals("Decrypted text should match original",
             plaintext, decrypted);
 
-        /* Verify cipher returns compatible parameters */
-        cipher.init(Cipher.ENCRYPT_MODE, keySpec, gcmSpec);
+        /* Verify cipher returns compatible parameters. Use a fresh IV, GCM
+         * forbids reusing same key+IV pair for a second encryption */
+        byte[] iv2 = new byte[12];
+        new SecureRandom().nextBytes(iv2);
+        cipher.init(Cipher.ENCRYPT_MODE, keySpec,
+            new GCMParameterSpec(128, iv2));
         AlgorithmParameters cipherParams = cipher.getParameters();
         assertNotNull("Cipher should return parameters", cipherParams);
 
@@ -7026,6 +10016,475 @@ public class WolfCryptCipherTest {
 
         assertArrayEquals("Should decrypt correctly with cipher parameters",
             plaintext, decrypted2);
+    }
+
+    /**
+     * Test that AES-GCM refuses to reuse the same key and IV for more than
+     * one encryption.
+     */
+    @Test
+    public void testGCMEncryptRejectsNonceReuse() throws Exception {
+
+        if (!enabledJCEAlgos.contains("AES/GCM/NoPadding")) {
+            return;
+        }
+
+        byte[] keyBytes = new byte[16];
+        byte[] iv = new byte[12];
+        byte[] pt;
+
+        secureRandom.nextBytes(keyBytes);
+        SecretKeySpec key = new SecretKeySpec(keyBytes, "AES");
+        secureRandom.nextBytes(iv);
+        pt = "GCM nonce reuse test".getBytes();
+
+        /* Encrypting a second time with the same key and IV, without
+         * re-initializing, must be rejected. */
+        Cipher c = Cipher.getInstance("AES/GCM/NoPadding", jceProvider);
+        c.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(128, iv));
+        c.doFinal(pt);
+        try {
+            c.doFinal(pt);
+            fail("Second GCM encryption with same key and IV should throw");
+        } catch (IllegalStateException e) {
+            /* expected */
+        }
+
+        /* Re-initializing with a fresh IV must succeed. */
+        byte[] iv2 = new byte[12];
+        secureRandom.nextBytes(iv2);
+        c.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(128, iv2));
+        assertNotNull(c.doFinal(pt));
+
+        /* Decryption may reuse the same key and IV without restriction. */
+        Cipher enc = Cipher.getInstance("AES/GCM/NoPadding", jceProvider);
+        enc.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(128, iv));
+        byte[] ct = enc.doFinal(pt);
+        Cipher dec = Cipher.getInstance("AES/GCM/NoPadding", jceProvider);
+        dec.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, iv));
+        assertArrayEquals(pt, dec.doFinal(ct));
+        assertArrayEquals(pt, dec.doFinal(ct));
+    }
+
+    /**
+     * AES/GCM/NoPadding encrypt init without parameters generates a 96-bit
+     * IV inside native wolfCrypt, without using the caller's SecureRandom.
+     */
+    @Test
+    public void testGCMInternalIv() throws Exception {
+
+        if (!enabledJCEAlgos.contains("AES/GCM/NoPadding") ||
+            !FeatureDetect.Aes128Enabled()) {
+            return;
+        }
+
+        byte[] keyBytes = new byte[16];
+        byte[] explicitIv = new byte[12];
+        byte[] pt = "GCM internal IV test".getBytes();
+        byte[] aad = "GCM internal IV aad".getBytes();
+        byte[] iv = null;
+        byte[] ct = null;
+        byte[] out = null;
+        byte[] wrapped = null;
+        GCMParameterSpec spec = null;
+        Cipher enc = null;
+        Cipher dec = null;
+
+        /* SecureRandom that fails the test if used */
+        SecureRandom unused = new SecureRandom() {
+            @Override
+            public void nextBytes(byte[] bytes) {
+                fail("SecureRandom should not be used for the GCM IV");
+            }
+        };
+
+        secureRandom.nextBytes(keyBytes);
+        SecretKeySpec key = new SecretKeySpec(keyBytes, "AES");
+
+        enc = Cipher.getInstance("AES/GCM/NoPadding", jceProvider);
+        enc.init(Cipher.ENCRYPT_MODE, key, unused);
+
+        iv = enc.getIV();
+        assertNotNull(iv);
+        assertEquals("Internal GCM IV should be 12 bytes", 12, iv.length);
+
+        spec = enc.getParameters().getParameterSpec(GCMParameterSpec.class);
+        assertArrayEquals(iv, spec.getIV());
+        assertEquals(128, spec.getTLen());
+
+        enc.updateAAD(aad);
+        ct = enc.doFinal(pt);
+        assertArrayEquals("getIV() should not change after doFinal()",
+            iv, enc.getIV());
+
+        /* the internal IV is used once, another encrypt needs a new init */
+        try {
+            enc.doFinal(pt);
+            fail("Second doFinal() with the same key and IV should throw");
+        } catch (IllegalStateException e) {
+            /* expected */
+        }
+        try {
+            enc.update(pt);
+            fail("update() after doFinal() with the same IV should throw");
+        } catch (IllegalStateException e) {
+            /* expected */
+        }
+
+        dec = Cipher.getInstance("AES/GCM/NoPadding", jceProvider);
+        dec.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, iv));
+        dec.updateAAD(aad);
+        assertArrayEquals(pt, dec.doFinal(ct));
+
+        /* each init without parameters generates a new IV */
+        enc.init(Cipher.ENCRYPT_MODE, key, unused);
+        assertEquals(12, enc.getIV().length);
+        assertFalse("Second init should generate a different IV",
+            Arrays.equals(iv, enc.getIV()));
+        enc.doFinal(pt);
+
+        /* a tag length from an earlier init does not carry over */
+        secureRandom.nextBytes(explicitIv);
+        enc.init(Cipher.ENCRYPT_MODE, key,
+            new GCMParameterSpec(96, explicitIv));
+        enc.doFinal(pt);
+        enc.init(Cipher.ENCRYPT_MODE, key);
+        spec = enc.getParameters().getParameterSpec(GCMParameterSpec.class);
+        assertEquals(128, spec.getTLen());
+        assertEquals(pt.length + 16, enc.doFinal(pt).length);
+
+        /* null spec on encrypt init also takes the internal IV path */
+        enc.init(Cipher.ENCRYPT_MODE, key, (AlgorithmParameterSpec)null);
+        assertEquals(12, enc.getIV().length);
+        assertFalse(Arrays.equals(iv, enc.getIV()));
+
+        /* AAD only */
+        enc.init(Cipher.ENCRYPT_MODE, key);
+        enc.updateAAD(aad);
+        ct = enc.doFinal(new byte[0]);
+        assertEquals(16, ct.length);
+        dec.init(Cipher.DECRYPT_MODE, key,
+            new GCMParameterSpec(128, enc.getIV()));
+        dec.updateAAD(aad);
+        assertEquals(0, dec.doFinal(ct).length);
+
+        /* output array form sized by getOutputSize() */
+        enc.init(Cipher.ENCRYPT_MODE, key);
+        out = new byte[enc.getOutputSize(pt.length)];
+        assertEquals(pt.length + 16, enc.doFinal(pt, 0, pt.length, out, 0));
+        dec.init(Cipher.DECRYPT_MODE, key,
+            new GCMParameterSpec(128, enc.getIV()));
+        assertArrayEquals(pt, dec.doFinal(out));
+
+        /* wrap uses the internal IV, unwrap needs it as a spec */
+        enc.init(Cipher.WRAP_MODE, key);
+        wrapped = enc.wrap(new SecretKeySpec(keyBytes, "AES"));
+        dec.init(Cipher.UNWRAP_MODE, key,
+            new GCMParameterSpec(128, enc.getIV()));
+        assertArrayEquals(keyBytes,
+            dec.unwrap(wrapped, "AES", Cipher.SECRET_KEY).getEncoded());
+
+        /* init() without parameters throws, Cipher left uninitialized */
+        enc.init(Cipher.ENCRYPT_MODE, key);
+        ct = enc.doFinal(pt);
+        for (int mode : new int[] {Cipher.DECRYPT_MODE, Cipher.UNWRAP_MODE}) {
+            dec.init(Cipher.DECRYPT_MODE, key,
+                new GCMParameterSpec(128, enc.getIV()));
+            try {
+                dec.init(mode, key);
+                fail("GCM init without parameters should throw in mode " +
+                    mode);
+            } catch (InvalidKeyException e) {
+                /* expected */
+            }
+            try {
+                dec.doFinal(ct);
+                fail("Cipher should be uninitialized after failed init");
+            } catch (IllegalStateException e) {
+                /* expected */
+            }
+        }
+
+        /* null spec or params use a random IV, tag check fails */
+        dec.init(Cipher.DECRYPT_MODE, key, (AlgorithmParameterSpec)null);
+        assertEquals(12, dec.getIV().length);
+        assertFalse(Arrays.equals(enc.getIV(), dec.getIV()));
+        spec = dec.getParameters().getParameterSpec(GCMParameterSpec.class);
+        assertArrayEquals(dec.getIV(), spec.getIV());
+        assertEquals(128, spec.getTLen());
+        try {
+            dec.doFinal(ct);
+            fail("GCM decrypt with random IV should fail tag verification");
+        } catch (AEADBadTagException e) {
+            /* expected */
+        }
+
+        dec.init(Cipher.DECRYPT_MODE, key, (AlgorithmParameters)null);
+        assertEquals(12, dec.getIV().length);
+        try {
+            dec.doFinal(ct);
+            fail("GCM decrypt with random IV should fail tag verification");
+        } catch (AEADBadTagException e) {
+            /* expected */
+        }
+
+        /* same for unwrap */
+        enc.init(Cipher.WRAP_MODE, key);
+        wrapped = enc.wrap(new SecretKeySpec(keyBytes, "AES"));
+        dec.init(Cipher.UNWRAP_MODE, key, (AlgorithmParameterSpec)null);
+        assertEquals(12, dec.getIV().length);
+        try {
+            dec.unwrap(wrapped, "AES", Cipher.SECRET_KEY);
+            fail("GCM unwrap with random IV should fail tag verification");
+        } catch (InvalidKeyException e) {
+            /* expected */
+        }
+    }
+
+    /**
+     * AES-GCM IV shorter than 96 bits is rejected at init() where FIPS
+     * v5.2.4 and v7+ mark it not approved, and works otherwise.
+     */
+    @Test
+    public void testAesGcmShortIv() throws Exception {
+
+        if (!enabledJCEAlgos.contains("AES/GCM/NoPadding") ||
+            !FeatureDetect.Aes128Enabled()) {
+            return;
+        }
+
+        byte[] pt = "AES-GCM short IV".getBytes();
+        SecretKeySpec key = new SecretKeySpec(new byte[16], "AES");
+        GCMParameterSpec spec = new GCMParameterSpec(128, new byte[8]);
+        Cipher c = Cipher.getInstance("AES/GCM/NoPadding", jceProvider);
+
+        if (AesGcm.shortIvAllowed()) {
+            c.init(Cipher.ENCRYPT_MODE, key, spec);
+            byte[] ct = c.doFinal(pt);
+            c.init(Cipher.DECRYPT_MODE, key, spec);
+            assertArrayEquals(pt, c.doFinal(ct));
+        }
+        else {
+            for (int mode : new int[] {Cipher.ENCRYPT_MODE,
+                                       Cipher.DECRYPT_MODE}) {
+                try {
+                    c.init(mode, key, spec);
+                    fail("AES-GCM init with 8-byte IV should throw");
+                } catch (InvalidAlgorithmParameterException e) {
+                    /* expected */
+                }
+            }
+        }
+    }
+
+    /**
+     * Ciphertext from a wolfJCE AES/GCM/NoPadding encrypt init without
+     * parameters decrypts with the interop provider using getIV().
+     */
+    @Test
+    public void testGCMInternalIvInterop() throws Exception {
+
+        if (!enabledJCEAlgos.contains("AES/GCM/NoPadding") ||
+            !FeatureDetect.Aes256Enabled() || interopProvider == null) {
+            return;
+        }
+
+        byte[] keyBytes = new byte[32];
+        byte[] iv = new byte[12];
+        byte[] pt = "GCM internal IV interop test".getBytes();
+        byte[] ct = null;
+        Cipher wolf = null;
+        Cipher interop = null;
+
+        secureRandom.nextBytes(keyBytes);
+        SecretKeySpec key = new SecretKeySpec(keyBytes, "AES");
+
+        /* wolfJCE encrypt without parameters, interop decrypt */
+        wolf = Cipher.getInstance("AES/GCM/NoPadding", jceProvider);
+        wolf.init(Cipher.ENCRYPT_MODE, key);
+        ct = wolf.doFinal(pt);
+
+        interop = Cipher.getInstance("AES/GCM/NoPadding", interopProvider);
+        interop.init(Cipher.DECRYPT_MODE, key,
+            new GCMParameterSpec(128, wolf.getIV()));
+        assertArrayEquals(pt, interop.doFinal(ct));
+
+        /* interop encrypt with a 12-byte IV, wolfJCE decrypt */
+        secureRandom.nextBytes(iv);
+        interop.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(128, iv));
+        ct = interop.doFinal(pt);
+
+        wolf.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, iv));
+        assertArrayEquals(pt, wolf.doFinal(ct));
+    }
+
+    private static boolean isAndroid() {
+        String runtimeName = System.getProperty("java.runtime.name");
+        return (runtimeName != null) && runtimeName.contains("Android");
+    }
+
+    /**
+     * Test that AES-GCM rejects encrypt re-initialization with the same
+     * key and IV, and that a key-only init (fresh random IV) replaces the
+     * tracked pair, matching SunJCE behavior.
+     */
+    @Test
+    public void testGCMEncryptRejectsSameKeyIvReinit() throws Exception {
+
+        if (!enabledJCEAlgos.contains("AES/GCM/NoPadding")) {
+            return;
+        }
+
+        byte[] keyBytes = new byte[16];
+        byte[] iv = new byte[12];
+        byte[] pt = "GCM same key+IV re-init test".getBytes();
+
+        secureRandom.nextBytes(keyBytes);
+        SecretKeySpec key = new SecretKeySpec(keyBytes, "AES");
+        secureRandom.nextBytes(iv);
+
+        /* Android's Cipher framework performs SPI selection at each
+         * init() and may use a fresh CipherSpi instance, so per instance
+         * (key, IV) reuse tracking cannot span re-inits there. Skip the
+         * re-init rejection checks on Android. */
+        if (!isAndroid()) {
+            /* Re-init with the same key and IV after an encryption must
+             * be rejected at init time */
+            Cipher c = Cipher.getInstance("AES/GCM/NoPadding", jceProvider);
+            c.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(128, iv));
+            c.doFinal(pt);
+            try {
+                c.init(Cipher.ENCRYPT_MODE, key,
+                    new GCMParameterSpec(128, iv));
+                fail("GCM encrypt init with same key and IV should throw");
+            } catch (InvalidAlgorithmParameterException e) {
+                /* expected */
+            }
+
+            /* Also rejected without a completed encryption in between */
+            Cipher c2 = Cipher.getInstance("AES/GCM/NoPadding", jceProvider);
+            c2.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(128, iv));
+            try {
+                c2.init(Cipher.ENCRYPT_MODE, key,
+                    new GCMParameterSpec(128, iv));
+                fail("GCM encrypt init with same key and IV should throw");
+            } catch (InvalidAlgorithmParameterException e) {
+                /* expected */
+            }
+        }
+
+        /* A key-only init generates a fresh random IV and replaces the
+         * tracked pair, so a following init with an explicit IV is accepted. */
+        Cipher c3 = Cipher.getInstance("AES/GCM/NoPadding", jceProvider);
+        c3.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(128, iv));
+        byte[] ct1 = c3.doFinal(pt);
+        c3.init(Cipher.ENCRYPT_MODE, key);
+        c3.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(128, iv));
+        byte[] ct2 = c3.doFinal(pt);
+        assertArrayEquals("Same key, IV and plaintext should match", ct1, ct2);
+
+        if (!isAndroid()) {
+            /* A failed init (bad key) must not erase the tracked pair */
+            Cipher c4 = Cipher.getInstance("AES/GCM/NoPadding", jceProvider);
+            c4.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(128, iv));
+            try {
+                c4.init(Cipher.ENCRYPT_MODE,
+                    new SecretKeySpec(new byte[7], "AES"),
+                    new GCMParameterSpec(128, iv));
+                fail("init with 7-byte AES key should throw");
+            } catch (Exception e) {
+                /* expected, invalid AES key length */
+            }
+            try {
+                c4.init(Cipher.ENCRYPT_MODE, key,
+                    new GCMParameterSpec(128, iv));
+                fail("Same key and IV re-init should throw after failed " +
+                    "init");
+            } catch (InvalidAlgorithmParameterException e) {
+                /* expected */
+            }
+        }
+
+        /* update() after a completed GCM encryption must fail like
+         * doFinal() does, matching SunJCE */
+        Cipher c5 = Cipher.getInstance("AES/GCM/NoPadding", jceProvider);
+        c5.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(128, iv));
+        c5.doFinal(pt);
+        try {
+            c5.update(pt);
+            fail("update() after completed GCM encryption should throw");
+        } catch (IllegalStateException e) {
+            /* expected */
+        }
+    }
+
+    /**
+     * Test that AES-CBC/PKCS5 decryption reports every padding failure with
+     * the same generic BadPaddingException.
+     */
+    @Test
+    public void testCBCPaddingFailureMessagesConsistent()
+        throws Exception {
+
+        if (!enabledJCEAlgos.contains("AES/CBC/PKCS5Padding")) {
+            return;
+        }
+
+        byte[] keyBytes = new byte[16];
+        byte[] iv = new byte[16];
+        SecretKeySpec key;
+        IvParameterSpec ivSpec;
+
+        secureRandom.nextBytes(keyBytes);
+        key = new SecretKeySpec(keyBytes, "AES");
+        secureRandom.nextBytes(iv);
+        ivSpec = new IvParameterSpec(iv);
+
+        /* A 16-byte plaintext produces a full 0x10 padding block, so second
+         * ciphertext block decrypts to the padding. Flipping bytes of
+         * the first ciphertext block deterministically corrupts padding */
+        byte[] pt = new byte[16];
+        secureRandom.nextBytes(pt);
+
+        Cipher enc = Cipher.getInstance("AES/CBC/PKCS5Padding", jceProvider);
+        enc.init(Cipher.ENCRYPT_MODE, key, ivSpec);
+        byte[] ct = enc.doFinal(pt);
+        assertEquals(32, ct.length);
+
+        /* Corrupt a non-terminal padding byte, so the pad bytes are
+         * inconsistent while the pad length stays in range. */
+        byte[] bad1 = ct.clone();
+        bad1[0] ^= (byte)0xFF;
+
+        /* Corrupt the pad-length byte so the pad value exceeds block size */
+        byte[] bad2 = ct.clone();
+        bad2[15] ^= (byte)0x30;
+
+        String msg1 = decryptExpectingBadPadding(key, ivSpec, bad1);
+        String msg2 = decryptExpectingBadPadding(key, ivSpec, bad2);
+
+        /* Both failures must throw an identical message. */
+        assertEquals("Padding failures must not be distinguishable",
+            msg1, msg2);
+
+        /* Valid ciphertext must still decrypt correctly. */
+        Cipher dec = Cipher.getInstance("AES/CBC/PKCS5Padding", jceProvider);
+        dec.init(Cipher.DECRYPT_MODE, key, ivSpec);
+        assertArrayEquals(pt, dec.doFinal(ct));
+    }
+
+    private String decryptExpectingBadPadding(SecretKeySpec key,
+            IvParameterSpec ivSpec, byte[] ct) throws Exception {
+
+        Cipher dec = Cipher.getInstance("AES/CBC/PKCS5Padding", jceProvider);
+        dec.init(Cipher.DECRYPT_MODE, key, ivSpec);
+        try {
+            dec.doFinal(ct);
+            fail("Corrupted CBC padding must throw BadPaddingException");
+            return null;
+        } catch (BadPaddingException e) {
+            return e.getMessage();
+        }
     }
 
     /**
@@ -7714,6 +11173,126 @@ public class WolfCryptCipherTest {
         }
     }
 
+    /**
+     * Buffer firstLen bytes with update(), then pass one more byte that
+     * completes a block into an output buffer one byte short of it. The
+     * ShortBufferException must be thrown before that byte is consumed, so
+     * retrying it with enough room and finishing with doFinal() gives the
+     * same result as a single doFinal() over the whole input.
+     */
+    private void assertUpdateShortBufferLeavesStateIntact(Cipher cipher,
+        byte[] input, int firstLen) throws IllegalBlockSizeException,
+        BadPaddingException, ShortBufferException {
+
+        ByteArrayOutputStream result = new ByteArrayOutputStream();
+        byte[] out;
+        int len;
+
+        out = new byte[cipher.getOutputSize(firstLen)];
+        len = cipher.update(input, 0, firstLen, out, 0);
+        result.write(out, 0, len);
+
+        try {
+            cipher.update(input, firstLen, 1, new byte[15], 0);
+            fail("Expected ShortBufferException for block completed by " +
+                 "buffered data");
+        } catch (ShortBufferException e) {
+            /* Expected */
+        }
+
+        /* Exactly the block this update() emits, less than getOutputSize() */
+        out = new byte[16];
+        len = cipher.update(input, firstLen, 1, out, 0);
+        assertEquals("update() retry after ShortBufferException should " +
+                     "return the completed block", 16, len);
+        result.write(out, 0, len);
+
+        out = new byte[cipher.getOutputSize(input.length - firstLen - 1)];
+        len = cipher.doFinal(input, firstLen + 1, input.length - firstLen - 1,
+            out, 0);
+        result.write(out, 0, len);
+
+        assertArrayEquals("Multi-part result should match single operation",
+            cipher.doFinal(input), result.toByteArray());
+    }
+
+    @Test
+    public void testUpdateShortBufferWithBufferedInputKeepsState()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               NoSuchPaddingException, InvalidKeyException,
+               InvalidAlgorithmParameterException, IllegalBlockSizeException,
+               BadPaddingException, ShortBufferException {
+
+        if (!enabledJCEAlgos.contains("AES/CBC/NoPadding") ||
+            !enabledJCEAlgos.contains("AES/CBC/PKCS5Padding")) {
+            return;
+        }
+
+        SecretKeySpec keySpec =
+            new SecretKeySpec("1234567890123456".getBytes(), "AES");
+        IvParameterSpec ivSpec =
+            new IvParameterSpec("6543210987654321".getBytes());
+        byte[] plaintext = new byte[32];
+        secureRandom.nextBytes(plaintext);
+
+        /* 15 buffered bytes plus one more make the first block */
+        Cipher cipher = Cipher.getInstance("AES/CBC/NoPadding", jceProvider);
+        cipher.init(Cipher.ENCRYPT_MODE, keySpec, ivSpec);
+        assertUpdateShortBufferLeavesStateIntact(cipher, plaintext, 15);
+
+        cipher = Cipher.getInstance("AES/CBC/PKCS5Padding", jceProvider);
+        cipher.init(Cipher.ENCRYPT_MODE, keySpec, ivSpec);
+        assertUpdateShortBufferLeavesStateIntact(cipher, plaintext, 15);
+        byte[] ciphertext = cipher.doFinal(plaintext);
+
+        /* Decrypting holds back the last block, so 31 buffered bytes plus
+         * one more release the first block */
+        cipher.init(Cipher.DECRYPT_MODE, keySpec, ivSpec);
+        assertUpdateShortBufferLeavesStateIntact(cipher, ciphertext, 31);
+    }
+
+    /**
+     * A PKCS5 decrypt update() whose total is not block aligned outputs only
+     * whole blocks before the held back block, so the output size pre-check
+     * must not require more than that.
+     */
+    @Test
+    public void testUpdateDecryptPartialBlockNeedsNoOutput()
+        throws Exception {
+
+        if (!enabledJCEAlgos.contains("AES/CBC/PKCS5Padding")) {
+            return;
+        }
+
+        SecretKeySpec keySpec =
+            new SecretKeySpec("1234567890123456".getBytes(), "AES");
+        IvParameterSpec ivSpec =
+            new IvParameterSpec("6543210987654321".getBytes());
+        ByteArrayOutputStream result = new ByteArrayOutputStream();
+        byte[] plaintext = new byte[32];
+        byte[] ciphertext;
+        byte[] out;
+        int len;
+        secureRandom.nextBytes(plaintext);
+
+        Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding", jceProvider);
+        cipher.init(Cipher.ENCRYPT_MODE, keySpec, ivSpec);
+        ciphertext = cipher.doFinal(plaintext);
+        out = new byte[ciphertext.length];
+
+        cipher.init(Cipher.DECRYPT_MODE, keySpec, ivSpec);
+        /* 17 buffered bytes hold back the only full block */
+        assertEquals(0, cipher.update(ciphertext, 0, 17, out, 0));
+        /* 18 in total still emits nothing, so no output room is needed */
+        assertEquals(0, cipher.update(ciphertext, 17, 1, new byte[0], 0));
+
+        len = cipher.update(ciphertext, 18, ciphertext.length - 18, out, 0);
+        result.write(out, 0, len);
+        len = cipher.doFinal(out, 0);
+        result.write(out, 0, len);
+        assertArrayEquals(plaintext, result.toByteArray());
+    }
+
     @Test
     public void testDoFinalInputValidation()
         throws NoSuchProviderException, NoSuchAlgorithmException,
@@ -7874,6 +11453,27 @@ public class WolfCryptCipherTest {
             assertNotNull("OFB update should return non-null array",
                 updateResult);
             assertEquals("OFB should process small input immediately",
+                smallInput.length, updateResult.length);
+        }
+
+        /* AES-CFB modes also process small amounts immediately */
+        for (String transform : new String[] {
+            "AES/CFB/NoPadding", "AES/CFB8/NoPadding", "AES/CFB1/NoPadding"}) {
+            if (!enabledJCEAlgos.contains(transform)) {
+                continue;
+            }
+
+            Cipher cipher = Cipher.getInstance(transform, jceProvider);
+            cipher.init(Cipher.ENCRYPT_MODE,
+                new SecretKeySpec("1234567890123456".getBytes(), "AES"),
+                new IvParameterSpec("1234567890123456".getBytes()));
+
+            byte[] smallInput = "Hi".getBytes();
+            byte[] updateResult = cipher.update(smallInput);
+
+            assertNotNull(transform + " update should return non-null array",
+                updateResult);
+            assertEquals(transform + " should process small input immediately",
                 smallInput.length, updateResult.length);
         }
     }
@@ -8332,6 +11932,42 @@ public class WolfCryptCipherTest {
     }
 
     /**
+     * Test NIST AES-128 CFB OID (2.16.840.1.101.3.4.1.4)
+     */
+    @Test
+    public void testAes128CfbOid() throws Exception {
+        if (!FeatureDetect.AesCfbEnabled()) {
+            return;
+        }
+        testAesOidAndAlias("2.16.840.1.101.3.4.1.4",
+            "AES_128/CFB/NoPadding", 128, "CFB");
+    }
+
+    /**
+     * Test NIST AES-192 CFB OID (2.16.840.1.101.3.4.1.24)
+     */
+    @Test
+    public void testAes192CfbOid() throws Exception {
+        if (!FeatureDetect.AesCfbEnabled()) {
+            return;
+        }
+        testAesOidAndAlias("2.16.840.1.101.3.4.1.24",
+            "AES_192/CFB/NoPadding", 192, "CFB");
+    }
+
+    /**
+     * Test NIST AES-256 CFB OID (2.16.840.1.101.3.4.1.44)
+     */
+    @Test
+    public void testAes256CfbOid() throws Exception {
+        if (!FeatureDetect.AesCfbEnabled()) {
+            return;
+        }
+        testAesOidAndAlias("2.16.840.1.101.3.4.1.44",
+            "AES_256/CFB/NoPadding", 256, "CFB");
+    }
+
+    /**
      * Helper method to test AES OID and algorithm string aliases.
      * Tests that both the OID and algorithm string can be used to
      * create Cipher instances, and that they work correctly for
@@ -8392,5 +12028,478 @@ public class WolfCryptCipherTest {
         assertTrue("Decrypted data should match original input",
             Arrays.equals(input, recoveredText));
     }
-}
 
+    @Test
+    public void testAesXtsDataUnitLimit()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               NoSuchPaddingException, InvalidKeyException,
+               IllegalBlockSizeException, InvalidAlgorithmParameterException,
+               BadPaddingException {
+
+        if (!enabledJCEAlgos.contains("AES/XTS/NoPadding")) {
+            return;
+        }
+
+        Cipher cipher = Cipher.getInstance("AES/XTS/NoPadding", jceProvider);
+        SecretKeySpec key = new SecretKeySpec(XTS_KEY_128, "AES");
+        IvParameterSpec iv = new IvParameterSpec(XTS_IV_128);
+        byte[] over = new byte[AesXts.MAX_DATA_UNIT_SIZE + Aes.BLOCK_SIZE];
+
+        /* one block over the limit is rejected before it is consumed */
+        cipher.init(Cipher.ENCRYPT_MODE, key, iv);
+        try {
+            cipher.update(over);
+            fail("update() over the data unit limit should throw");
+        } catch (IllegalArgumentException e) {
+            /* expected */
+        }
+        try {
+            cipher.doFinal(over);
+            fail("doFinal() over the data unit limit should throw");
+        } catch (IllegalBlockSizeException e) {
+            /* expected */
+        }
+        over = null;
+
+        /* the failed doFinal() reset the Cipher */
+        assertArrayEquals(XTS_CT_128, cipher.doFinal(XTS_PT_128));
+
+        /* exactly the limit streams through, one more block does not */
+        if (FeatureDetect.AesXtsStreamEnabled()) {
+            byte[] chunk = new byte[AesXts.MAX_DATA_UNIT_SIZE / 16];
+            long total = 0;
+
+            cipher.init(Cipher.ENCRYPT_MODE, key, iv);
+            for (int i = 0; i < 16; i++) {
+                total += xtsLen(cipher.update(chunk));
+            }
+            try {
+                cipher.update(new byte[Aes.BLOCK_SIZE]);
+                fail("update() past the data unit limit should throw");
+            } catch (IllegalArgumentException e) {
+                /* expected */
+            }
+            total += cipher.doFinal().length;
+            assertEquals(AesXts.MAX_DATA_UNIT_SIZE, total);
+        }
+    }
+
+    @Test
+    public void testUnwrapNullAlgorithmThrowsNoSuchAlgorithm()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               NoSuchPaddingException, InvalidKeyException,
+               InvalidAlgorithmParameterException {
+
+        ArrayList<Cipher> ciphers = new ArrayList<Cipher>();
+        Cipher cipher;
+
+        if (enabledJCEAlgos.contains("RSA/ECB/PKCS1Padding") &&
+            rsaPair != null) {
+            cipher = Cipher.getInstance("RSA/ECB/PKCS1Padding", jceProvider);
+            cipher.init(Cipher.UNWRAP_MODE, rsaPair.getPrivate());
+            ciphers.add(cipher);
+        }
+        if (enabledJCEAlgos.contains("AES/CBC/PKCS5Padding")) {
+            cipher = Cipher.getInstance("AES/CBC/PKCS5Padding", jceProvider);
+            cipher.init(Cipher.UNWRAP_MODE,
+                new SecretKeySpec(new byte[Aes.KEY_SIZE_128], "AES"),
+                new IvParameterSpec(new byte[Aes.BLOCK_SIZE]));
+            ciphers.add(cipher);
+        }
+
+        /* rejected before any unwrap is attempted, on every Cipher */
+        for (Cipher c : ciphers) {
+            for (String alg : new String[] { null, "" }) {
+                try {
+                    c.unwrap(new byte[Aes.BLOCK_SIZE], alg, Cipher.SECRET_KEY);
+                    fail("unwrap() with null or empty algorithm should throw");
+                } catch (NoSuchAlgorithmException e) {
+                    /* expected */
+                }
+            }
+        }
+    }
+
+    @Test
+    public void testAesInvalidKeyLengthThrowsInvalidKeyException()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               NoSuchPaddingException, InvalidAlgorithmParameterException {
+
+        String[] transforms = {"AES/CBC/NoPadding", "AES/ECB/NoPadding",
+            "AES/CTR/NoPadding", "AES/GCM/NoPadding", "AES/CFB/NoPadding",
+            "AES/CFB8/NoPadding", "AES/CFB1/NoPadding"};
+        SecretKeySpec badKey = new SecretKeySpec(new byte[20], "AES");
+
+        for (String transform : transforms) {
+            if (!enabledJCEAlgos.contains(transform)) {
+                continue;
+            }
+            Cipher cipher = Cipher.getInstance(transform, jceProvider);
+            try {
+                if (transform.contains("GCM")) {
+                    cipher.init(Cipher.ENCRYPT_MODE, badKey,
+                        new GCMParameterSpec(128, new byte[12]));
+                }
+                else if (transform.contains("ECB")) {
+                    cipher.init(Cipher.ENCRYPT_MODE, badKey);
+                }
+                else {
+                    cipher.init(Cipher.ENCRYPT_MODE, badKey,
+                        new IvParameterSpec(new byte[Aes.BLOCK_SIZE]));
+                }
+                fail(transform + " should reject a 20 byte AES key");
+            } catch (InvalidKeyException e) {
+                /* expected */
+            }
+        }
+    }
+
+    @Test
+    public void testRSANoPadding()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               NoSuchPaddingException, InvalidKeyException,
+               IllegalBlockSizeException, BadPaddingException,
+               ShortBufferException {
+
+        if (!enabledJCEAlgos.contains("RSA/ECB/NoPadding")) {
+            return;
+        }
+
+        assertNotNull("RSA key pair was not generated", rsaPair);
+
+        Cipher cipher = Cipher.getInstance("RSA/ECB/NoPadding", jceProvider);
+        int keySz = (((RSAPublicKey)rsaPair.getPublic()).getModulus()
+            .bitLength() + 7) / 8;
+        byte[] msg = {1, 2, 3, 4, 5};
+
+        /* short input is zero padded on the left, output is the key size */
+        cipher.init(Cipher.ENCRYPT_MODE, rsaPair.getPublic());
+        assertEquals(keySz, cipher.getOutputSize(msg.length));
+        byte[] ct = cipher.doFinal(msg);
+        assertEquals(keySz, ct.length);
+
+        /* update() buffers, doFinal() gives the same result */
+        cipher.init(Cipher.ENCRYPT_MODE, rsaPair.getPublic());
+        assertEquals(0, cipher.update(msg, 0, 3).length);
+        assertArrayEquals(ct, cipher.doFinal(msg, 3, 2));
+
+        /* output buffer form, sized by getOutputSize() */
+        byte[] out = new byte[cipher.getOutputSize(msg.length)];
+        assertEquals(keySz, cipher.doFinal(msg, 0, msg.length, out, 0));
+        assertArrayEquals(ct, out);
+        try {
+            cipher.doFinal(msg, 0, msg.length, new byte[keySz - 1], 0);
+            fail("short output buffer should throw");
+        } catch (ShortBufferException e) {
+            /* expected */
+        }
+
+        /* decrypt keeps the full block including the leading zeros */
+        cipher.init(Cipher.DECRYPT_MODE, rsaPair.getPrivate());
+        byte[] pt = cipher.doFinal(ct);
+        assertEquals(keySz, pt.length);
+        assertArrayEquals(new byte[keySz - msg.length],
+            Arrays.copyOf(pt, keySz - msg.length));
+        assertArrayEquals(msg, Arrays.copyOfRange(pt, keySz - msg.length,
+            keySz));
+
+        /* private key encrypt then public key decrypt */
+        cipher.init(Cipher.ENCRYPT_MODE, rsaPair.getPrivate());
+        byte[] sig = cipher.doFinal(msg);
+        cipher.init(Cipher.DECRYPT_MODE, rsaPair.getPublic());
+        assertArrayEquals(pt, cipher.doFinal(sig));
+
+        /* 0, 1 and n - 1 are refused, n - 2 is the last accepted value,
+         * an empty input is the zero block */
+        BigInteger n = ((RSAPublicKey)rsaPair.getPublic()).getModulus();
+        byte[] one = new byte[keySz];
+        one[keySz - 1] = 1;
+        cipher.init(Cipher.ENCRYPT_MODE, rsaPair.getPublic());
+        try {
+            cipher.doFinal();
+            fail("zero message should throw");
+        } catch (BadPaddingException e) {
+            /* expected */
+        }
+        for (byte[] bad : new byte[][] { one,
+                Util.toFixedLength(n.subtract(BigInteger.ONE), keySz) }) {
+            try {
+                cipher.doFinal(bad);
+                fail("1 and n - 1 should throw");
+            } catch (BadPaddingException e) {
+                /* expected */
+            }
+        }
+        /* a rejected value leaves the Cipher usable without init() */
+        assertArrayEquals(ct, cipher.doFinal(msg));
+        assertEquals(keySz, cipher.doFinal(Util.toFixedLength(
+            n.subtract(BigInteger.valueOf(2)), keySz)).length);
+        cipher.init(Cipher.DECRYPT_MODE, rsaPair.getPrivate());
+        try {
+            cipher.doFinal(new byte[keySz]);
+            fail("zero ciphertext should throw");
+        } catch (BadPaddingException e) {
+            /* expected */
+        }
+
+        /* a failed doFinal() must not leave buffered input for the next */
+        cipher.init(Cipher.ENCRYPT_MODE, rsaPair.getPublic());
+        cipher.update(msg);
+        try {
+            cipher.doFinal(new byte[keySz]);
+            fail("buffered input plus a full block should throw");
+        } catch (IllegalBlockSizeException e) {
+            /* expected */
+        }
+        assertArrayEquals("stale buffered input was encrypted",
+            ct, cipher.doFinal(msg));
+
+        /* longer than the key size, and a block not below the modulus */
+        try {
+            cipher.doFinal(new byte[keySz + 1]);
+            fail("input longer than the key should throw");
+        } catch (IllegalBlockSizeException e) {
+            /* expected */
+        }
+        byte[] big = new byte[keySz];
+        Arrays.fill(big, (byte)0xFF);
+        cipher.init(Cipher.ENCRYPT_MODE, rsaPair.getPublic());
+        try {
+            cipher.doFinal(big);
+            fail("input above the modulus should throw");
+        } catch (BadPaddingException e) {
+            /* expected */
+        }
+
+        /* wrap and unwrap carry the whole block */
+        byte[] rawKey = new byte[Aes.KEY_SIZE_128];
+        secureRandom.nextBytes(rawKey);
+        cipher.init(Cipher.WRAP_MODE, rsaPair.getPublic());
+        byte[] wrapped = cipher.wrap(new SecretKeySpec(rawKey, "AES"));
+        assertEquals(keySz, wrapped.length);
+        cipher.init(Cipher.UNWRAP_MODE, rsaPair.getPrivate());
+        byte[] unwrapped = cipher.unwrap(wrapped, "AES",
+            Cipher.SECRET_KEY).getEncoded();
+        assertEquals(keySz, unwrapped.length);
+        assertArrayEquals(rawKey, Arrays.copyOfRange(unwrapped,
+            keySz - rawKey.length, keySz));
+    }
+
+    @Test
+    public void testRSANoPaddingInterop()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               NoSuchPaddingException, InvalidKeyException,
+               IllegalBlockSizeException, BadPaddingException {
+
+        if (!enabledJCEAlgos.contains("RSA/ECB/NoPadding") ||
+            interopProvider == null) {
+            return;
+        }
+
+        assertNotNull("RSA key pair was not generated", rsaPair);
+
+        Cipher interop;
+        try {
+            interop = Cipher.getInstance("RSA/ECB/NoPadding", interopProvider);
+        } catch (NoSuchAlgorithmException e) {
+            return;
+        }
+
+        Cipher wolf = Cipher.getInstance("RSA/ECB/NoPadding", jceProvider);
+        byte[] msg = new byte[32];
+        secureRandom.nextBytes(msg);
+
+        /* wolfJCE encrypt, interop decrypt, and the reverse */
+        wolf.init(Cipher.ENCRYPT_MODE, rsaPair.getPublic());
+        interop.init(Cipher.DECRYPT_MODE, rsaPair.getPrivate());
+        byte[] viaWolf = wolf.doFinal(msg);
+        byte[] ptInterop = interop.doFinal(viaWolf);
+        interop.init(Cipher.ENCRYPT_MODE, rsaPair.getPublic());
+        wolf.init(Cipher.DECRYPT_MODE, rsaPair.getPrivate());
+        byte[] viaInterop = interop.doFinal(msg);
+        byte[] ptWolf = wolf.doFinal(viaInterop);
+        assertArrayEquals("raw RSA is deterministic, ciphertexts must match",
+            viaWolf, viaInterop);
+        /* providers differ on leading zeros, compare the message itself */
+        assertArrayEquals(msg, Arrays.copyOfRange(ptInterop,
+            ptInterop.length - msg.length, ptInterop.length));
+        assertArrayEquals(msg, Arrays.copyOfRange(ptWolf,
+            ptWolf.length - msg.length, ptWolf.length));
+
+        /* private key primitive must agree byte for byte */
+        wolf.init(Cipher.ENCRYPT_MODE, rsaPair.getPrivate());
+        interop.init(Cipher.ENCRYPT_MODE, rsaPair.getPrivate());
+        assertArrayEquals(interop.doFinal(msg), wolf.doFinal(msg));
+    }
+
+    @Test
+    public void testDoFinalFailureResetsCipher()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               NoSuchPaddingException, InvalidKeyException,
+               IllegalBlockSizeException, InvalidAlgorithmParameterException,
+               BadPaddingException {
+
+        byte[] plaintext = new byte[2 * Aes.BLOCK_SIZE];
+        secureRandom.nextBytes(plaintext);
+
+        /* CBC pushes blocks through native before the failing doFinal(),
+         * CTS buffers everything, all must come back to the init() state */
+        String[] transforms = { "AES/CBC/NoPadding", "AES/CTS/NoPadding",
+            "DESede/CBC/NoPadding" };
+        String[] keyAlgos = { "AES", "AES", "DESede" };
+        int[] keySizes = { Aes.KEY_SIZE_128, Aes.KEY_SIZE_128, 24 };
+        int[] ivSizes = { Aes.BLOCK_SIZE, Aes.BLOCK_SIZE, 8 };
+        int[] updateLens = { 20, 5, 20 };
+
+        for (int i = 0; i < transforms.length; i++) {
+            if (!enabledJCEAlgos.contains(transforms[i])) {
+                continue;
+            }
+            SecretKeySpec key = new SecretKeySpec(new byte[keySizes[i]],
+                keyAlgos[i]);
+            IvParameterSpec iv = new IvParameterSpec(new byte[ivSizes[i]]);
+            Cipher cipher = Cipher.getInstance(transforms[i], jceProvider);
+            cipher.init(Cipher.ENCRYPT_MODE, key, iv);
+            byte[] expected = cipher.doFinal(plaintext);
+
+            cipher.init(Cipher.ENCRYPT_MODE, key, iv);
+            cipher.update(plaintext, 0, updateLens[i]);
+            try {
+                cipher.doFinal(plaintext, updateLens[i], 3);
+                fail(transforms[i] + " should reject the input length");
+            } catch (IllegalBlockSizeException e) {
+                /* expected */
+            }
+            assertArrayEquals(transforms[i] + " did not reset after a " +
+                "failed doFinal()", expected, cipher.doFinal(plaintext));
+        }
+    }
+
+    @Test
+    public void testDoFinalFailureResetsAeadAndRsa()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               NoSuchPaddingException, InvalidKeyException,
+               IllegalBlockSizeException, InvalidAlgorithmParameterException,
+               BadPaddingException {
+
+        if (enabledJCEAlgos.contains("AES/GCM/NoPadding")) {
+            SecretKeySpec key = new SecretKeySpec(new byte[Aes.KEY_SIZE_128],
+                "AES");
+            GCMParameterSpec spec = new GCMParameterSpec(128, new byte[12]);
+            byte[] aad = { 1, 2, 3 };
+            byte[] pt = new byte[32];
+            secureRandom.nextBytes(pt);
+
+            Cipher enc = Cipher.getInstance("AES/GCM/NoPadding", jceProvider);
+            enc.init(Cipher.ENCRYPT_MODE, key, spec);
+            enc.updateAAD(aad);
+            byte[] ct = enc.doFinal(pt);
+
+            /* a second encrypt without init() is refused, and the reset that
+             * refusal triggers must not lift the refusal */
+            for (int i = 0; i < 2; i++) {
+                try {
+                    enc.doFinal(pt);
+                    fail("GCM encrypt reuse should be refused");
+                } catch (IllegalStateException e) {
+                    /* expected */
+                }
+            }
+
+            /* a bad tag resets the Cipher, the AAD of the failed call must
+             * not carry over and a fresh AAD then decrypts */
+            Cipher dec = Cipher.getInstance("AES/GCM/NoPadding", jceProvider);
+            byte[] bad = ct.clone();
+            bad[bad.length - 1] ^= 1;
+            dec.init(Cipher.DECRYPT_MODE, key, spec);
+            dec.updateAAD(aad);
+            try {
+                dec.doFinal(bad);
+                fail("corrupted tag should throw");
+            } catch (AEADBadTagException e) {
+                /* expected */
+            }
+            try {
+                dec.doFinal(ct);
+                fail("AAD from the failed call carried over");
+            } catch (AEADBadTagException e) {
+                /* expected */
+            }
+            dec.updateAAD(aad);
+            assertArrayEquals(pt, dec.doFinal(ct));
+        }
+
+        if (enabledJCEAlgos.contains("AES/CCM/NoPadding")) {
+            SecretKeySpec key = new SecretKeySpec(new byte[Aes.KEY_SIZE_128],
+                "AES");
+            GCMParameterSpec spec = new GCMParameterSpec(128, new byte[12]);
+            byte[] aad = { 1, 2, 3 };
+            byte[] pt = new byte[32];
+            secureRandom.nextBytes(pt);
+
+            Cipher enc = Cipher.getInstance("AES/CCM/NoPadding", jceProvider);
+            enc.init(Cipher.ENCRYPT_MODE, key, spec);
+            enc.updateAAD(aad);
+            byte[] ct = enc.doFinal(pt);
+
+            /* same as GCM, the AAD of a failed decrypt must not carry over */
+            Cipher dec = Cipher.getInstance("AES/CCM/NoPadding", jceProvider);
+            byte[] bad = ct.clone();
+            bad[bad.length - 1] ^= 1;
+            dec.init(Cipher.DECRYPT_MODE, key, spec);
+            dec.updateAAD(aad);
+            try {
+                dec.doFinal(bad);
+                fail("corrupted tag should throw");
+            } catch (BadPaddingException | WolfCryptException e) {
+                /* expected */
+            }
+            try {
+                dec.doFinal(ct);
+                fail("AAD from the failed call carried over");
+            } catch (BadPaddingException | WolfCryptException e) {
+                /* expected */
+            }
+            dec.updateAAD(aad);
+            assertArrayEquals(pt, dec.doFinal(ct));
+        }
+
+        if (enabledJCEAlgos.contains("RSA/ECB/PKCS1Padding")) {
+            assertNotNull("RSA key pair was not generated", rsaPair);
+            byte[] msg = { 1, 2, 3, 4, 5 };
+
+            Cipher enc = Cipher.getInstance("RSA/ECB/PKCS1Padding",
+                jceProvider);
+            enc.init(Cipher.ENCRYPT_MODE, rsaPair.getPublic());
+            byte[] ct = enc.doFinal(msg);
+
+            /* a padding failure resets the Cipher for the next decrypt */
+            Cipher dec = Cipher.getInstance("RSA/ECB/PKCS1Padding",
+                jceProvider);
+            dec.init(Cipher.DECRYPT_MODE, rsaPair.getPrivate());
+            try {
+                dec.doFinal(new byte[ct.length]);
+                fail("garbage ciphertext should throw");
+            } catch (BadPaddingException e) {
+                /* expected */
+            }
+            assertArrayEquals(msg, dec.doFinal(ct));
+        }
+    }
+
+    @Test
+    public void testTransformationNamesAreCaseInsensitive()
+        throws NoSuchProviderException, NoSuchAlgorithmException,
+               NoSuchPaddingException {
+
+        for (String name : enabledJCEAlgos) {
+            int blockSize = expectedBlockSizes.get(name);
+            for (String variant : new String[] {
+                    name.toLowerCase(Locale.ROOT),
+                    name.toUpperCase(Locale.ROOT) }) {
+                assertEquals("block size for " + variant, blockSize,
+                    Cipher.getInstance(variant, jceProvider).getBlockSize());
+            }
+        }
+    }
+}

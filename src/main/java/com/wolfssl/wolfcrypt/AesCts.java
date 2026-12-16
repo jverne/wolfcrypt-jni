@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -65,6 +65,7 @@ public class AesCts extends NativeStruct {
     /* Native JNI methods, internally reach back and grab/use pointer from
      * NativeStruct.java. */
     private native long mallocNativeStruct_internal() throws OutOfMemoryError;
+    private native void native_free();
     private native void native_set_key_internal(byte[] key, byte[] iv,
         int opmode);
     private native int native_update_internal(int opmode, byte[] input,
@@ -199,9 +200,9 @@ public class AesCts extends NativeStruct {
      * @param iv AES initialization vector byte array
      * @param opmode operation mode (ENCRYPT_MODE or DECRYPT_MODE)
      *
-     * @throws IllegalStateException if key has already been set, if object
-     *         fails to initialize, or if releaseNativeStruct() has been
-     *         called and object has been released.
+     * @throws IllegalStateException if key has already been set or if
+     *         object fails to initialize. A released object is
+     *         re-initialized by this call.
      */
     public synchronized void setKey(byte[] key, byte[] iv, int opmode)
         throws IllegalStateException {
@@ -371,13 +372,20 @@ public class AesCts extends NativeStruct {
 
     /**
      * Release native AES-CTS structure.
-     * Object cannot be used again after calling this method.
+     * Object may be re-initialized and used again after release by
+     * calling setKey().
      */
     @Override
     public synchronized void releaseNativeStruct() {
         synchronized (stateLock) {
             if (state != WolfCryptState.RELEASED) {
-                super.releaseNativeStruct();
+                synchronized (pointerLock) {
+                    /* Only zeroize when a native struct exists */
+                    if (getNativeStruct() != NativeStruct.NULL) {
+                        native_free();
+                    }
+                    super.releaseNativeStruct();
+                }
                 state = WolfCryptState.RELEASED;
             }
         }

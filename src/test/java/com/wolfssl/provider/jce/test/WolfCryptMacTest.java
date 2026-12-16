@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -39,6 +39,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 
 import javax.crypto.Mac;
+import javax.crypto.ShortBufferException;
 import javax.crypto.spec.SecretKeySpec;
 import javax.crypto.spec.GCMParameterSpec;
 
@@ -50,6 +51,7 @@ import java.security.InvalidKeyException;
 import java.security.InvalidAlgorithmParameterException;
 
 import com.wolfssl.wolfcrypt.Fips;
+import com.wolfssl.wolfcrypt.AesGcm;
 import com.wolfssl.provider.jce.WolfCryptProvider;
 import com.wolfssl.wolfcrypt.test.Util;
 import com.wolfssl.wolfcrypt.test.TimedTestWatcher;
@@ -2093,6 +2095,193 @@ public class WolfCryptMacTest {
     }
 
     @Test
+    public void testAesGmacShortTagLength()
+        throws InvalidKeyException, NoSuchAlgorithmException,
+               NoSuchProviderException, InvalidAlgorithmParameterException,
+               ShortBufferException {
+
+        if (!enabledAlgos.contains("AESGMAC")) {
+            return;
+        }
+
+        byte[] key = new byte[] {
+            (byte)0x89, (byte)0xc9, (byte)0x49, (byte)0xe9,
+            (byte)0xc8, (byte)0x04, (byte)0xaf, (byte)0x01,
+            (byte)0x4d, (byte)0x56, (byte)0x04, (byte)0xb3,
+            (byte)0x94, (byte)0x59, (byte)0xf2, (byte)0xc8
+        };
+
+        byte[] iv = new byte[] {
+            (byte)0xd1, (byte)0xb1, (byte)0x04, (byte)0xc8,
+            (byte)0x15, (byte)0xbf, (byte)0x1e, (byte)0x94,
+            (byte)0xe2, (byte)0x8c, (byte)0x8f, (byte)0x16
+        };
+
+        byte[] authIn = new byte[] {
+            (byte)0x82, (byte)0xad, (byte)0xcd, (byte)0x63,
+            (byte)0x8d, (byte)0x3f, (byte)0xa9, (byte)0xd9,
+            (byte)0xf3, (byte)0xe8, (byte)0x41, (byte)0x00,
+            (byte)0xd6, (byte)0x1e, (byte)0x07, (byte)0x77
+        };
+
+        byte[] expectedTag = new byte[] {
+            (byte)0x88, (byte)0xdb, (byte)0x9d, (byte)0x62,
+            (byte)0x17, (byte)0x2e, (byte)0xd0, (byte)0x43,
+            (byte)0xaa, (byte)0x10, (byte)0xf1, (byte)0x6d,
+            (byte)0x22, (byte)0x7d, (byte)0xc4, (byte)0x1b
+        };
+
+        Mac mac = Mac.getInstance("AESGMAC", "wolfJCE");
+        SecretKeySpec keyspec = new SecretKeySpec(key, "AES");
+
+        /* 96 bit tag, getMacLength() must match 12 byte doFinal() output */
+        mac.init(keyspec, new GCMParameterSpec(96, iv));
+        assertEquals(12, mac.getMacLength());
+
+        mac.update(authIn);
+        byte[] out = new byte[mac.getMacLength()];
+        mac.doFinal(out, 0);
+
+        /* GMAC truncates to the leftmost tag bytes */
+        assertArrayEquals(Arrays.copyOf(expectedTag, 12), out);
+
+        /* Full 128 bit tag must still report 16 */
+        mac.init(keyspec, new GCMParameterSpec(128, iv));
+        assertEquals(16, mac.getMacLength());
+        assertArrayEquals(expectedTag, mac.doFinal(authIn));
+    }
+
+    @Test
+    public void testAesGmacRejectsInvalidTagLength()
+        throws InvalidKeyException, NoSuchAlgorithmException,
+               NoSuchProviderException, InvalidAlgorithmParameterException {
+
+        if (!enabledAlgos.contains("AESGMAC")) {
+            return;
+        }
+
+        byte[] key = new byte[] {
+            (byte)0x89, (byte)0xc9, (byte)0x49, (byte)0xe9,
+            (byte)0xc8, (byte)0x04, (byte)0xaf, (byte)0x01,
+            (byte)0x4d, (byte)0x56, (byte)0x04, (byte)0xb3,
+            (byte)0x94, (byte)0x59, (byte)0xf2, (byte)0xc8
+        };
+
+        byte[] iv = new byte[] {
+            (byte)0xd1, (byte)0xb1, (byte)0x04, (byte)0xc8,
+            (byte)0x15, (byte)0xbf, (byte)0x1e, (byte)0x94,
+            (byte)0xe2, (byte)0x8c, (byte)0x8f, (byte)0x16
+        };
+
+        Mac mac = Mac.getInstance("AESGMAC", "wolfJCE");
+        SecretKeySpec keyspec = new SecretKeySpec(key, "AES");
+
+        /* Tag lengths that are not a positive multiple of 8 bits (0, 4, 100),
+         * or that exceed the AES block size (136 bits = 17 bytes), must be
+         * rejected at init() rather than silently truncated. Exact native
+         * min (WOLFSSL_MIN_AUTH_TAG_SZ) is left to native wolfCrypt. */
+        int[] badTagBits = { 0, 4, 100, 136 };
+        for (int tagBits : badTagBits) {
+            try {
+                mac.init(keyspec, new GCMParameterSpec(tagBits, iv));
+                fail("GMAC should reject tag length " + tagBits + " bits");
+            } catch (InvalidAlgorithmParameterException e) {
+                /* expected */
+            }
+        }
+
+        /* A valid 128 bit tag must still initialize */
+        mac.init(keyspec, new GCMParameterSpec(128, iv));
+        assertEquals(16, mac.getMacLength());
+    }
+
+    @Test
+    public void testAesGmacShortIv()
+        throws InvalidKeyException, NoSuchAlgorithmException,
+               NoSuchProviderException, InvalidAlgorithmParameterException {
+
+        if (!enabledAlgos.contains("AESGMAC")) {
+            return;
+        }
+
+        Mac mac = Mac.getInstance("AESGMAC", "wolfJCE");
+        SecretKeySpec keyspec = new SecretKeySpec(new byte[16], "AES");
+        GCMParameterSpec spec = new GCMParameterSpec(128, new byte[8]);
+
+        if (AesGcm.shortIvAllowed()) {
+            mac.init(keyspec, spec);
+            assertEquals(16, mac.doFinal().length);
+        }
+        else {
+            try {
+                mac.init(keyspec, spec);
+                fail("AES-GMAC init with 8-byte IV should throw");
+            } catch (InvalidAlgorithmParameterException e) {
+                /* expected */
+            }
+        }
+    }
+
+    @Test
+    public void testAesGmacRejectedInitPreservesState()
+        throws InvalidKeyException, NoSuchAlgorithmException,
+               NoSuchProviderException, InvalidAlgorithmParameterException,
+               ShortBufferException {
+
+        if (!enabledAlgos.contains("AESGMAC")) {
+            return;
+        }
+
+        byte[] key = new byte[] {
+            (byte)0x89, (byte)0xc9, (byte)0x49, (byte)0xe9,
+            (byte)0xc8, (byte)0x04, (byte)0xaf, (byte)0x01,
+            (byte)0x4d, (byte)0x56, (byte)0x04, (byte)0xb3,
+            (byte)0x94, (byte)0x59, (byte)0xf2, (byte)0xc8
+        };
+
+        byte[] iv = new byte[] {
+            (byte)0xd1, (byte)0xb1, (byte)0x04, (byte)0xc8,
+            (byte)0x15, (byte)0xbf, (byte)0x1e, (byte)0x94,
+            (byte)0xe2, (byte)0x8c, (byte)0x8f, (byte)0x16
+        };
+
+        byte[] authIn = new byte[] {
+            (byte)0x82, (byte)0xad, (byte)0xcd, (byte)0x63,
+            (byte)0x8d, (byte)0x3f, (byte)0xa9, (byte)0xd9,
+            (byte)0xf3, (byte)0xe8, (byte)0x41, (byte)0x00,
+            (byte)0xd6, (byte)0x1e, (byte)0x07, (byte)0x77
+        };
+
+        byte[] expectedTag = new byte[] {
+            (byte)0x88, (byte)0xdb, (byte)0x9d, (byte)0x62,
+            (byte)0x17, (byte)0x2e, (byte)0xd0, (byte)0x43,
+            (byte)0xaa, (byte)0x10, (byte)0xf1, (byte)0x6d,
+            (byte)0x22, (byte)0x7d, (byte)0xc4, (byte)0x1b
+        };
+
+        Mac mac = Mac.getInstance("AESGMAC", "wolfJCE");
+        SecretKeySpec keyspec = new SecretKeySpec(key, "AES");
+
+        /* Successful init with a valid 128 bit tag, then buffer auth data */
+        mac.init(keyspec, new GCMParameterSpec(128, iv));
+        mac.update(authIn);
+
+        /* A rejected init (invalid tag length) must not mutate the object,
+         * the prior valid configuration must remain intact. */
+        try {
+            mac.init(keyspec, new GCMParameterSpec(4, iv));
+            fail("GMAC should reject a 4 bit tag length");
+        } catch (InvalidAlgorithmParameterException e) {
+            /* expected */
+        }
+
+        /* getMacLength() and doFinal() must reflect the original config,
+         * not the rejected one */
+        assertEquals(16, mac.getMacLength());
+        assertArrayEquals(expectedTag, mac.doFinal());
+    }
+
+    @Test
     public void testAesGmacMultipleUpdate()
         throws InvalidKeyException, NoSuchAlgorithmException,
                NoSuchProviderException, InvalidAlgorithmParameterException {
@@ -2187,17 +2376,75 @@ public class WolfCryptMacTest {
         /* 128 bits == 16 bytes */
         GCMParameterSpec gmacSpec = new GCMParameterSpec(128, iv);
 
-        /* First computation */
+        /* reset() before doFinal() must discard accumulated data without
+         * consuming IV, so tag computed after reset matches the known vector */
         mac.init(keyspec, gmacSpec);
-        mac.update(authIn);
-        byte[] computedTag1 = mac.doFinal();
-        assertArrayEquals(expectedTag, computedTag1);
-
-        /* Reset and compute again - should get same result */
+        mac.update(new byte[] { (byte)0xAA, (byte)0xBB, (byte)0xCC });
         mac.reset();
         mac.update(authIn);
-        byte[] computedTag2 = mac.doFinal();
-        assertArrayEquals(expectedTag, computedTag2);
+        byte[] computedTag = mac.doFinal();
+        assertArrayEquals(expectedTag, computedTag);
+    }
+
+    @Test
+    public void testAesGmacRejectsIvReuse()
+        throws InvalidKeyException, NoSuchAlgorithmException,
+               NoSuchProviderException, InvalidAlgorithmParameterException {
+
+        byte[] key = new byte[16];
+        byte[] iv = new byte[12];
+        byte[] authIn = "authenticated data".getBytes();
+
+        if (!enabledAlgos.contains("AESGMAC")) {
+            return;
+        }
+
+        for (int i = 0; i < key.length; i++) {
+            key[i] = (byte)i;
+        }
+        for (int i = 0; i < iv.length; i++) {
+            iv[i] = (byte)(0x20 + i);
+        }
+
+        SecretKeySpec keyspec = new SecretKeySpec(key, "AES");
+        GCMParameterSpec gmacSpec = new GCMParameterSpec(128, iv);
+
+        /* A second GMAC over same key and IV without re-init reuses the nonce
+         * and must be rejected */
+        Mac mac = Mac.getInstance("AESGMAC", "wolfJCE");
+        mac.init(keyspec, gmacSpec);
+        mac.update(authIn);
+        mac.doFinal();
+
+        try {
+            mac.update(authIn);
+            mac.doFinal();
+            fail("GMAC must reject a second MAC with the same key and IV");
+        } catch (IllegalStateException e) {
+            /* expected */
+        }
+
+        /* The same reuse via reset() after doFinal() must also be rejected. */
+        Mac mac2 = Mac.getInstance("AESGMAC", "wolfJCE");
+        mac2.init(keyspec, gmacSpec);
+        mac2.update(authIn);
+        mac2.doFinal();
+        mac2.reset();
+
+        try {
+            mac2.update(authIn);
+            mac2.doFinal();
+            fail("GMAC must reject reuse after reset()");
+        } catch (IllegalStateException e) {
+            /* expected */
+        }
+
+        /* Re-initializing with a fresh IV must succeed. */
+        byte[] iv2 = iv.clone();
+        iv2[0] ^= (byte)0xFF;
+        mac.init(keyspec, new GCMParameterSpec(128, iv2));
+        mac.update(authIn);
+        assertNotNull(mac.doFinal());
     }
 
     @Test

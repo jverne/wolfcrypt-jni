@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -24,6 +24,7 @@ package com.wolfssl.provider.jce;
 import javax.crypto.MacSpi;
 import java.security.Key;
 import java.security.spec.AlgorithmParameterSpec;
+import java.util.Arrays;
 import java.security.InvalidKeyException;
 import java.security.InvalidAlgorithmParameterException;
 import java.security.NoSuchAlgorithmException;
@@ -41,6 +42,7 @@ import com.wolfssl.wolfcrypt.Sha3;
 import com.wolfssl.wolfcrypt.Hmac;
 import com.wolfssl.wolfcrypt.AesCmac;
 import com.wolfssl.wolfcrypt.AesGmac;
+import com.wolfssl.wolfcrypt.AesGcm;
 import com.wolfssl.wolfcrypt.Aes;
 
 /**
@@ -165,10 +167,25 @@ public class WolfCryptMac extends MacSpi {
         }
     }
 
+    /**
+     * Reject AES-GMAC operations that would reuse a key and IV. The IV is
+     * cleared after each GMAC tag is produced, so a further update() or
+     * doFinal() without re-initializing with a fresh IV is refused.
+     */
+    private void requireGmacIv() {
+
+        if ((macType == MacType.WC_AES_GMAC) && (gmacIv == null)) {
+            throw new IllegalStateException(
+                "AES-GMAC requires re-init with fresh IV before each MAC op");
+        }
+    }
+
     @Override
     protected byte[] engineDoFinal() {
 
         byte[] out = null;
+
+        requireGmacIv();
 
         if (macType == MacType.WC_AES_CMAC) {
             out = this.aesCmac.doFinal();
@@ -176,8 +193,10 @@ public class WolfCryptMac extends MacSpi {
             /* Compute GMAC using accumulated auth data */
             byte[] authData = gmacAuthData.toByteArray();
             out = this.aesGmac.update(gmacIv, authData, gmacTagLen);
-            /* Reset for next operation */
+
+            /* Clear IV and buffered data */
             gmacAuthData.reset();
+            this.gmacIv = null;
         } else {
             out = this.hmac.doFinal();
         }
@@ -193,6 +212,9 @@ public class WolfCryptMac extends MacSpi {
 
     @Override
     protected int engineGetMacLength() {
+        if (macType == MacType.WC_AES_GMAC) {
+            return this.gmacTagLen;
+        }
         return this.digestSize;
     }
 
@@ -200,6 +222,7 @@ public class WolfCryptMac extends MacSpi {
     protected void engineInit(Key key, AlgorithmParameterSpec params)
         throws InvalidKeyException, InvalidAlgorithmParameterException {
 
+        int gmacTagBits;
         byte[] encodedKey;
 
         /* key must be of type SecretKey */
@@ -221,10 +244,29 @@ public class WolfCryptMac extends MacSpi {
                         "AES-GMAC requires GCMParameterSpec with IV");
                 }
                 GCMParameterSpec gcmSpec = (GCMParameterSpec) params;
+
+                /* Validate all parameters before mutating any instance field,
+                 * so a rejected init() cannot leave the object partially
+                 * reconfigured (ex: a new IV paired with the old tag len). */
+                gmacTagBits = gcmSpec.getTLen();
+                if (gmacTagBits <= 0 || (gmacTagBits % 8) != 0 ||
+                    (gmacTagBits / 8) > Aes.BLOCK_SIZE) {
+                    throw new InvalidAlgorithmParameterException(
+                        "AES-GMAC tag length must be a positive multiple of " +
+                        "8 bits, up to " + (Aes.BLOCK_SIZE * 8) +
+                        " bits, got " + gmacTagBits);
+                }
+
+                if (!AesGcm.shortIvAllowed() &&
+                    gcmSpec.getIV().length < AesGcm.GCM_NONCE_MID_SZ) {
+                    throw new InvalidAlgorithmParameterException(
+                        "AES-GMAC IV shorter than 96 bits not FIPS approved");
+                }
+
+                this.aesGmac.setKey(encodedKey);
                 this.gmacIv = gcmSpec.getIV();
                 /* Convert bits to bytes */
-                this.gmacTagLen = gcmSpec.getTLen() / 8;
-                this.aesGmac.setKey(encodedKey);
+                this.gmacTagLen = gmacTagBits / 8;
                 /* Reset auth data accumulator */
                 gmacAuthData.reset();
             } else {
@@ -232,6 +274,8 @@ public class WolfCryptMac extends MacSpi {
             }
         } catch (com.wolfssl.wolfcrypt.WolfCryptException e) {
             throw new InvalidKeyException("Invalid key: " + e.getMessage());
+        } finally {
+            Arrays.fill(encodedKey, (byte)0);
         }
 
         log("init with key and spec");
@@ -255,6 +299,9 @@ public class WolfCryptMac extends MacSpi {
 
     @Override
     protected void engineUpdate(byte input) {
+
+        requireGmacIv();
+
         if (macType == MacType.WC_AES_CMAC) {
             this.aesCmac.update(input);
         } else if (macType == MacType.WC_AES_GMAC) {
@@ -269,6 +316,9 @@ public class WolfCryptMac extends MacSpi {
 
     @Override
     protected void engineUpdate(byte[] input, int offset, int len) {
+
+        requireGmacIv();
+
         if (macType == MacType.WC_AES_CMAC) {
             this.aesCmac.update(input, offset, len);
         } else if (macType == MacType.WC_AES_GMAC) {
@@ -317,7 +367,7 @@ public class WolfCryptMac extends MacSpi {
             () -> "[" + algString + "] " + msg);
     }
 
-    @SuppressWarnings("deprecation")
+    @SuppressWarnings({"deprecation", "removal"})
     @Override
     protected void finalize() throws Throwable {
         try {

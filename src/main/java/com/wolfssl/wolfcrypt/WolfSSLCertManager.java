@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -45,7 +45,7 @@ import java.security.cert.CertificateEncodingException;
  *
  * @author  wolfSSL
  */
-public class WolfSSLCertManager {
+public class WolfSSLCertManager extends WolfObject {
     private boolean active = false;
     private long cmPtr = 0;
 
@@ -55,7 +55,7 @@ public class WolfSSLCertManager {
     /* lock around native WOLFSSL_CERT_MANAGER pointer use */
     private final Object cmLock = new Object();
 
-    /** Flag to allow loading certs with date errors */
+    /** Flag to allow loading certs with date errors. */
     public static final int WOLFSSL_LOAD_FLAG_DATE_ERR_OKAY =
         getWOLFSSL_LOAD_FLAG_DATE_ERR_OKAY();
 
@@ -807,11 +807,12 @@ public class WolfSSLCertManager {
                 /* free Java resources */
                 this.active = false;
                 this.cmPtr = 0;
+                this.verifyCallback = null;
             }
         }
     }
 
-    @SuppressWarnings("deprecation")
+    @SuppressWarnings({"deprecation", "removal"})
     @Override
     protected void finalize() throws Throwable
     {

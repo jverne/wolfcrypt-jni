@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -280,8 +280,8 @@ public class WolfCryptSignature extends SignatureSpi {
                     "Unsupported signature algorithm digest type");
         }
 
-        /* Initialize PSS parameters if PSS padding */
-        if (ptype == PaddingType.WC_RSA_PSS) {
+        /* Set default PSS parameters, only if caller has not already */
+        if (ptype == PaddingType.WC_RSA_PSS && this.pssParams == null) {
             String digestAlg = digestTypeToJavaName(dtype);
             MGF1ParameterSpec mgf1Spec = getMGF1SpecForDigest(digestAlg);
             int saltLen = this.digestSz;  /* Use actual hash length */
@@ -345,7 +345,11 @@ public class WolfCryptSignature extends SignatureSpi {
                     privKeyBytes = ecPriv.getS().toByteArray();
                 }
 
-                this.ecc.importPrivate(privKeyBytes, null);
+                try {
+                    this.ecc.importPrivate(privKeyBytes, null);
+                } finally {
+                    zeroArray(privKeyBytes);
+                }
 
                 break;
         }
@@ -408,14 +412,6 @@ public class WolfCryptSignature extends SignatureSpi {
                 !(privateKey instanceof RSAPrivateKey)) {
             throw new InvalidKeyException("Key is not of type RSAPrivateKey");
 
-        } else if (this.keyType == KeyType.WC_RSA &&
-                   privateKey instanceof RSAPrivateKey &&
-                   !(privateKey instanceof RSAPrivateCrtKey)) {
-            throw new InvalidKeyException(
-                "RSA private key must include CRT parameters " +
-                "(p, q, dP, dQ, qInv). Keys created from only " +
-                "modulus and exponent are not supported by wolfSSL.");
-
         } else if (this.keyType == KeyType.WC_ECDSA &&
                 !(privateKey instanceof ECPrivateKey)) {
             throw new InvalidKeyException("Key is not of type ECPrivateKey");
@@ -447,69 +443,95 @@ public class WolfCryptSignature extends SignatureSpi {
         if (encodedKey == null)
             throw new InvalidKeyException("Key does not support encoding");
 
-        /* initialize native struct */
-        switch (keyType) {
-            case WC_RSA:
-                if (this.rsa != null) {
-                    this.rsa.releaseNativeStruct();
-                }
-                this.rsa = new Rsa();
-                break;
-            case WC_ECDSA:
-                if (this.ecc != null) {
-                    this.ecc.releaseNativeStruct();
-                }
-                synchronized (this.rngLock) {
-                    this.ecc = new Ecc(this.rng);
-                }
-                break;
-        }
-
-        wolfCryptInitPrivateKey(privateKey, encodedKey);
-
-        /* init hash object if digest type is set */
-        if (this.digestType == null) {
-            /* For RSASSA-PSS, hash init will happen in engineSetParameter() */
-            log("init sign with PrivateKey (hash init deferred for PSS)");
-            return;
-        }
-
-        synchronized (hashLock) {
-            switch (this.digestType) {
-                case WC_MD5:
-                    this.md5.init();
+        try {
+            /* initialize native struct */
+            switch (keyType) {
+                case WC_RSA:
+                    if (this.rsa != null) {
+                        this.rsa.releaseNativeStruct();
+                    }
+                    this.rsa = new Rsa();
                     break;
-
-                case WC_SHA1:
-                    this.sha.init();
-                    break;
-
-                case WC_SHA224:
-                    this.sha224.init();
-                    break;
-
-                case WC_SHA256:
-                    this.sha256.init();
-                    break;
-
-                case WC_SHA384:
-                    this.sha384.init();
-                    break;
-
-                case WC_SHA512:
-                    this.sha512.init();
-                    break;
-
-                case WC_SHA3_224:
-                case WC_SHA3_256:
-                case WC_SHA3_384:
-                case WC_SHA3_512:
-                    this.sha3.init();
+                case WC_ECDSA:
+                    if (this.ecc != null) {
+                        this.ecc.releaseNativeStruct();
+                    }
+                    synchronized (this.rngLock) {
+                        this.ecc = new Ecc(this.rng);
+                    }
                     break;
             }
-        }
 
-        log("init sign with PrivateKey");
+            try {
+                wolfCryptInitPrivateKey(privateKey, encodedKey);
+            } catch (WolfCryptException e) {
+                /* Native PKCS#8 decode or import failed. wolfSSL's
+                 * wc_RsaPrivateKeyDecode() requires all 8 RSA components
+                 * (n, e, d, p, q, dP, dQ, qInv) to be present in the
+                 * encoding, even though native signing math can handle
+                 * non-CRT keys. */
+                if (this.keyType == KeyType.WC_RSA &&
+                        !(privateKey instanceof RSAPrivateCrtKey)) {
+                    InvalidKeyException ike = new InvalidKeyException(
+                        "RSA private key import failed. wolfSSL requires " +
+                        "the PKCS#8 encoding to include CRT parameters " +
+                        "(p, q, dP, dQ, qInv).");
+                    ike.initCause(e);
+                    throw ike;
+                }
+                InvalidKeyException ike = new InvalidKeyException(
+                    "Failed to import private key: " + e.getMessage());
+                ike.initCause(e);
+                throw ike;
+            }
+
+            /* init hash object if digest type is set */
+            if (this.digestType == null) {
+                /* For RSASSA-PSS, hash init will happen in
+                 * engineSetParameter() */
+                log("init sign with PrivateKey (hash init deferred for PSS)");
+                return;
+            }
+
+            synchronized (hashLock) {
+                switch (this.digestType) {
+                    case WC_MD5:
+                        this.md5.init();
+                        break;
+
+                    case WC_SHA1:
+                        this.sha.init();
+                        break;
+
+                    case WC_SHA224:
+                        this.sha224.init();
+                        break;
+
+                    case WC_SHA256:
+                        this.sha256.init();
+                        break;
+
+                    case WC_SHA384:
+                        this.sha384.init();
+                        break;
+
+                    case WC_SHA512:
+                        this.sha512.init();
+                        break;
+
+                    case WC_SHA3_224:
+                    case WC_SHA3_256:
+                    case WC_SHA3_384:
+                    case WC_SHA3_512:
+                        this.sha3.init();
+                        break;
+                }
+            }
+
+            log("init sign with PrivateKey");
+        } finally {
+            zeroArray(encodedKey);
+        }
     }
 
     @Override
@@ -702,95 +724,107 @@ public class WolfCryptSignature extends SignatureSpi {
         byte[] digest    = new byte[this.digestSz];
         byte[] encDigest = new byte[Asn.MAX_ENCODED_SIG_SIZE];
         byte[] signature = new byte[Asn.MAX_ENCODED_SIG_SIZE];
+        byte[] tmp       = null;
 
-        /* get final digest */
         try {
-            synchronized (hashLock) {
-                switch (this.digestType) {
-                    case WC_MD5:
-                        this.md5.digest(digest);
-                        break;
+            /* get final digest */
+            try {
+                synchronized (hashLock) {
+                    switch (this.digestType) {
+                        case WC_MD5:
+                            this.md5.digest(digest);
+                            break;
 
-                    case WC_SHA1:
-                        this.sha.digest(digest);
-                        break;
+                        case WC_SHA1:
+                            this.sha.digest(digest);
+                            break;
 
-                    case WC_SHA224:
-                        this.sha224.digest(digest);
-                        break;
+                        case WC_SHA224:
+                            this.sha224.digest(digest);
+                            break;
 
-                    case WC_SHA256:
-                        this.sha256.digest(digest);
-                        break;
+                        case WC_SHA256:
+                            this.sha256.digest(digest);
+                            break;
 
-                    case WC_SHA384:
-                        this.sha384.digest(digest);
-                        break;
+                        case WC_SHA384:
+                            this.sha384.digest(digest);
+                            break;
 
-                    case WC_SHA512:
-                        this.sha512.digest(digest);
-                        break;
+                        case WC_SHA512:
+                            this.sha512.digest(digest);
+                            break;
 
-                    case WC_SHA3_224:
-                    case WC_SHA3_256:
-                    case WC_SHA3_384:
-                    case WC_SHA3_512:
-                        this.sha3.digest(digest);
-                        break;
+                        case WC_SHA3_224:
+                        case WC_SHA3_256:
+                        case WC_SHA3_384:
+                        case WC_SHA3_512:
+                            this.sha3.digest(digest);
+                            break;
+                    }
                 }
+            } catch (ShortBufferException e) {
+                throw new SignatureException(e.getMessage());
             }
-        } catch (ShortBufferException e) {
-            throw new SignatureException(e.getMessage());
-        }
 
-        /* sign digest */
-        switch (this.keyType) {
-            case WC_RSA:
-                if (this.paddingType == PaddingType.WC_RSA_PSS) {
-                    /* RSA-PSS signature */
-                    int mgfType = getMgfTypeFromParams();
-                    int saltLen = this.pssParams.getSaltLength();
+            /* sign digest */
+            switch (this.keyType) {
+                case WC_RSA:
+                    if (this.paddingType == PaddingType.WC_RSA_PSS) {
+                        /* RSA-PSS signature */
+                        int mgfType = getMgfTypeFromParams();
+                        int saltLen = this.pssParams.getSaltLength();
 
-                    /* Convert -1 (default) to digest length */
-                    if (saltLen == -1) {
-                        saltLen = this.digestSz;
+                        /* Convert -1 (default) to digest length */
+                        if (saltLen == -1) {
+                            saltLen = this.digestSz;
+                        }
+
+                        synchronized (rngLock) {
+                            signature = this.rsa.rsaPssSign(digest,
+                                digestTypeToHashType(this.digestType),
+                                mgfType, saltLen, this.rng);
+                        }
+                    } else {
+                        /* Existing PKCS#1 v1.5 signature code */
+                        encodedSz = (int)Asn.encodeSignature(encDigest,
+                            digest, digest.length, this.internalHashSum);
+
+                        if (encodedSz < 0) {
+                            throw new SignatureException(
+                                "Failed to DER encode digest during sig gen");
+                        }
+
+                        tmp = new byte[encodedSz];
+                        System.arraycopy(encDigest, 0, tmp, 0, encodedSz);
+                        synchronized (rngLock) {
+                            signature = this.rsa.sign(tmp, this.rng);
+                        }
                     }
 
-                    synchronized (rngLock) {
-                        signature = this.rsa.rsaPssSign(digest,
-                            digestTypeToHashType(this.digestType),
-                            mgfType, saltLen, this.rng);
-                    }
-                } else {
-                    /* Existing PKCS#1 v1.5 signature code */
-                    encodedSz = (int)Asn.encodeSignature(encDigest, digest,
-                                    digest.length, this.internalHashSum);
+                    break;
 
-                    if (encodedSz < 0) {
-                        throw new SignatureException(
-                            "Failed to DER encode digest during sig gen");
-                    }
+                case WC_ECDSA:
 
-                    byte[] tmp = new byte[encodedSz];
-                    System.arraycopy(encDigest, 0, tmp, 0, encodedSz);
-                    synchronized (rngLock) {
-                        signature = this.rsa.sign(tmp, this.rng);
-                    }
-                    zeroArray(tmp);
-                }
+                    /* Ecc.sign() internally has a rngLock unlike Rsa.sign() */
+                    signature = this.ecc.sign(digest, this.rng);
 
-                break;
+                    break;
 
-            case WC_ECDSA:
+                default:
+                    throw new SignatureException(
+                        "Invalid signature algorithm type");
+            }
 
-                /* Ecc.sign() internally has a rngLock unlike Rsa.sign() */
-                signature = this.ecc.sign(digest, this.rng);
+        } catch (WolfCryptException e) {
+            throw new SignatureException(keyTypeToString(this.keyType) +
+                " sign failed: " + e.getMessage(), e);
 
-                break;
-
-            default:
-                throw new SignatureException(
-                    "Invalid signature algorithm type");
+        } finally {
+            /* Zeroize message digest and DER encoding before refs drop */
+            zeroArray(digest);
+            zeroArray(encDigest);
+            zeroArray(tmp);
         }
 
         if (signature != null) {
@@ -880,114 +914,135 @@ public class WolfCryptSignature extends SignatureSpi {
         byte[] encDigest = new byte[Asn.MAX_ENCODED_SIG_SIZE];
         byte[] verify    = new byte[Asn.MAX_ENCODED_SIG_SIZE];
 
-        /* get final digest */
         try {
-            synchronized (hashLock) {
-                switch (this.digestType) {
-                    case WC_MD5:
-                        this.md5.digest(digest);
-                        break;
+            /* get final digest */
+            try {
+                synchronized (hashLock) {
+                    switch (this.digestType) {
+                        case WC_MD5:
+                            this.md5.digest(digest);
+                            break;
 
-                    case WC_SHA1:
-                        this.sha.digest(digest);
-                        break;
+                        case WC_SHA1:
+                            this.sha.digest(digest);
+                            break;
 
-                    case WC_SHA224:
-                        this.sha224.digest(digest);
-                        break;
+                        case WC_SHA224:
+                            this.sha224.digest(digest);
+                            break;
 
-                    case WC_SHA256:
-                        this.sha256.digest(digest);
-                        break;
+                        case WC_SHA256:
+                            this.sha256.digest(digest);
+                            break;
 
-                    case WC_SHA384:
-                        this.sha384.digest(digest);
-                        break;
+                        case WC_SHA384:
+                            this.sha384.digest(digest);
+                            break;
 
-                    case WC_SHA512:
-                        this.sha512.digest(digest);
-                        break;
+                        case WC_SHA512:
+                            this.sha512.digest(digest);
+                            break;
 
-                    case WC_SHA3_224:
-                    case WC_SHA3_256:
-                    case WC_SHA3_384:
-                    case WC_SHA3_512:
-                        this.sha3.digest(digest);
-                        break;
+                        case WC_SHA3_224:
+                        case WC_SHA3_256:
+                        case WC_SHA3_384:
+                        case WC_SHA3_512:
+                            this.sha3.digest(digest);
+                            break;
+                    }
+                }
+
+            } catch (ShortBufferException e) {
+                throw new SignatureException(e.getMessage());
+            }
+
+            /* RSA signature must be modulus length, check after digest so
+             * hash state is reset */
+            if (this.keyType == KeyType.WC_RSA) {
+                int modLen = this.rsa.getEncryptSize();
+                if (sigBytes == null || sigBytes.length != modLen) {
+                    throw new SignatureException(
+                        "Bad RSA signature length, expected " + modLen);
                 }
             }
 
-        } catch (ShortBufferException e) {
-            throw new SignatureException(e.getMessage());
-        }
+            /* verify digest */
+            switch (this.keyType) {
+                case WC_RSA:
+                    if (this.paddingType == PaddingType.WC_RSA_PSS) {
+                        /* RSA-PSS verification */
+                        int mgfType = getMgfTypeFromParams();
+                        int saltLen = this.pssParams.getSaltLength();
 
-        /* verify digest */
-        switch (this.keyType) {
-            case WC_RSA:
-                if (this.paddingType == PaddingType.WC_RSA_PSS) {
-                    /* RSA-PSS verification */
-                    int mgfType = getMgfTypeFromParams();
-                    int saltLen = this.pssParams.getSaltLength();
+                        /* Convert -1 (default) to digest length */
+                        if (saltLen == -1) {
+                            saltLen = this.digestSz;
+                        }
 
-                    /* Convert -1 (default) to digest length */
-                    if (saltLen == -1) {
-                        saltLen = this.digestSz;
-                    }
+                        try {
+                            /* Use rsaPssVerifyWithDigest for pre-computed
+                             * digest verification. Pass digest as both data
+                             * and digest since we only have the final digest
+                             * here */
+                            verified = this.rsa.rsaPssVerifyWithDigest(
+                                sigBytes, digest, digest,
+                                digestTypeToHashType(this.digestType), mgfType,
+                                saltLen);
 
-                    try {
-                        /* Use rsaPssVerifyWithDigest for pre-computed digest
-                         * verification. Pass digest as both data and digest
-                         * since we only have the final digest here */
-                        verified = this.rsa.rsaPssVerifyWithDigest(
-                            sigBytes, digest, digest,
-                            digestTypeToHashType(this.digestType), mgfType,
-                            saltLen);
+                        } catch (WolfCryptException e) {
+                            verified = false;
+                        }
 
-                    } catch (WolfCryptException e) {
-                        verified = false;
-                    }
+                    } else {
+                        /* Existing PKCS#1 v1.5 verification code */
+                        encodedSz = Asn.encodeSignature(encDigest, digest,
+                                        digest.length, this.internalHashSum);
 
-                } else {
-                    /* Existing PKCS#1 v1.5 verification code */
-                    encodedSz = Asn.encodeSignature(encDigest, digest,
-                                    digest.length, this.internalHashSum);
+                        if (encodedSz < 0) {
+                            throw new SignatureException(
+                                "Failed to DER encode digest during sig " +
+                                "verify");
+                        }
 
-                    if (encodedSz < 0) {
-                        throw new SignatureException(
-                            "Failed to DER encode digest during sig verify");
-                    }
+                        try {
+                            verify = this.rsa.verify(sigBytes);
+                        } catch (WolfCryptException e) {
+                            verified = false;
+                        }
 
-                    try {
-                        verify = this.rsa.verify(sigBytes);
-                    } catch (WolfCryptException e) {
-                        verified = false;
-                    }
-
-                    /* compare expected digest to one unwrapped from verify */
-                    if ((encodedSz > encDigest.length) ||
-                        (verify.length != encodedSz)) {
-                        verified = false;
-                    }
-                    else {
-                        for (int i = 0; i < verify.length; i++) {
-                            if (verify[i] != encDigest[i]) {
-                                verified = false;
+                        /* compare expected digest to one unwrapped from
+                         * verify */
+                        if ((encodedSz > encDigest.length) ||
+                            (verify.length != encodedSz)) {
+                            verified = false;
+                        }
+                        else {
+                            for (int i = 0; i < verify.length; i++) {
+                                if (verify[i] != encDigest[i]) {
+                                    verified = false;
+                                }
                             }
                         }
                     }
-                }
 
-                break;
+                    break;
 
-            case WC_ECDSA:
+                case WC_ECDSA:
 
-                try {
-                    verified = this.ecc.verify(digest, sigBytes);
-                } catch (WolfCryptException we) {
-                    verified = false;
-                }
+                    try {
+                        verified = this.ecc.verify(digest, sigBytes);
+                    } catch (WolfCryptException we) {
+                        verified = false;
+                    }
 
-                break;
+                    break;
+            }
+
+        } finally {
+            /* Zero arrays before refs drop */
+            zeroArray(digest);
+            zeroArray(encDigest);
+            zeroArray(verify);
         }
 
         if (sigBytes != null) {
@@ -1224,6 +1279,23 @@ public class WolfCryptSignature extends SignatureSpi {
                 "Only MGF1 supported, got " + mgfAlg);
         }
 
+        /* Validate spec type and MGF1 inner digest */
+        AlgorithmParameterSpec mgfParams = pss.getMGFParameters();
+        if (mgfParams != null) {
+            if (!(mgfParams instanceof MGF1ParameterSpec)) {
+                throw new InvalidAlgorithmParameterException(
+                    "MGF1 parameters must be of type MGF1ParameterSpec, got " +
+                    mgfParams.getClass().getName());
+            }
+
+            String mgfDigest =
+                ((MGF1ParameterSpec)mgfParams).getDigestAlgorithm();
+            if (!isDigestSupported(mgfDigest)) {
+                throw new InvalidAlgorithmParameterException(
+                    "MGF1 digest not supported: " + mgfDigest);
+            }
+        }
+
         /* Validate salt length is reasonable */
         int saltLen = pss.getSaltLength();
         if (saltLen < -2) {
@@ -1370,7 +1442,7 @@ public class WolfCryptSignature extends SignatureSpi {
             () -> "[" + keyString + "-" + digestString + "] " + msg);
     }
 
-    @SuppressWarnings("deprecation")
+    @SuppressWarnings({"deprecation", "removal"})
     @Override
     protected synchronized void finalize() throws Throwable {
         try {

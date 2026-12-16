@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -32,7 +32,6 @@
 #include <com_wolfssl_wolfcrypt_Rng.h>
 #include <wolfcrypt_jni_error.h>
 #include <wolfcrypt_jni_NativeStruct.h>
-
 
 /* #define WOLFCRYPT_JNI_DEBUG_ON */
 #include <wolfcrypt_jni_debug.h>
@@ -148,8 +147,9 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Rng_rngGenerateBlock__Ljava_ni
     }
 
     LogStr("wc_RNG_GenerateBlock(rng=%p, buffer, size) = %d\n", rng, ret);
-    LogStr("output[%u]: [%p]\n", (word32)size, buffer);
-    LogHex(buffer, 0, size);
+    if (ret == 0) {
+        LogStr("output[%u]: [%p]\n", (word32)size, buffer + position);
+    }
 #else
     throwNotCompiledInException(env);
 #endif
@@ -164,6 +164,7 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Rng_rngGenerateBlock___3BII(
     RNG*  rng    = NULL;
     byte* buffer = NULL;
     word32 bufferSz = 0;
+    jboolean bufferIsCopy = JNI_FALSE;
 
     rng = (RNG*) getNativeStruct(env, this);
     if ((*env)->ExceptionOccurred(env)) {
@@ -171,7 +172,7 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Rng_rngGenerateBlock___3BII(
         return;
     }
 
-    buffer = getByteArray(env, buffer_buffer);
+    buffer = getByteArrayIsCopy(env, buffer_buffer, &bufferIsCopy);
     bufferSz = getByteArrayLength(env, buffer_buffer);
 
     if (rng == NULL || buffer == NULL ||
@@ -189,10 +190,12 @@ JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Rng_rngGenerateBlock___3BII(
     }
 
     LogStr("wc_RNG_GenerateBlock(rng=%p, buffer, length) = %d\n", rng, ret);
-    LogStr("output[%u]: [%p]\n", (word32)length, buffer);
-    LogHex(buffer, 0, length);
+    if (ret == 0) {
+        LogStr("output[%u]: [%p]\n", (word32)length, buffer + offset);
+    }
 
-    releaseByteArray(env, buffer_buffer, buffer, ret);
+    releaseByteArrayZeroize(env, buffer_buffer, buffer, bufferSz,
+        bufferIsCopy, ret);
 #else
     throwNotCompiledInException(env);
 #endif

@@ -9,6 +9,16 @@ extern "C" {
 #endif
 #undef com_wolfssl_wolfcrypt_Rsa_NULL
 #define com_wolfssl_wolfcrypt_Rsa_NULL 0LL
+#undef com_wolfssl_wolfcrypt_Rsa_RSA_PUBLIC_ENCRYPT
+#define com_wolfssl_wolfcrypt_Rsa_RSA_PUBLIC_ENCRYPT 0L
+#undef com_wolfssl_wolfcrypt_Rsa_RSA_PUBLIC_DECRYPT
+#define com_wolfssl_wolfcrypt_Rsa_RSA_PUBLIC_DECRYPT 1L
+#undef com_wolfssl_wolfcrypt_Rsa_RSA_PRIVATE_ENCRYPT
+#define com_wolfssl_wolfcrypt_Rsa_RSA_PRIVATE_ENCRYPT 2L
+#undef com_wolfssl_wolfcrypt_Rsa_RSA_PRIVATE_DECRYPT
+#define com_wolfssl_wolfcrypt_Rsa_RSA_PRIVATE_DECRYPT 3L
+#undef com_wolfssl_wolfcrypt_Rsa_RSA_MIN_PAD_SZ
+#define com_wolfssl_wolfcrypt_Rsa_RSA_MIN_PAD_SZ 11L
 #undef com_wolfssl_wolfcrypt_Rsa_RSA_PSS_SALT_LEN_DEFAULT
 #define com_wolfssl_wolfcrypt_Rsa_RSA_PSS_SALT_LEN_DEFAULT -1L
 #undef com_wolfssl_wolfcrypt_Rsa_RSA_PSS_SALT_LEN_DISCOVER
@@ -215,6 +225,14 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_Rsa_rsaMinSize
 
 /*
  * Class:     com_wolfssl_wolfcrypt_Rsa
+ * Method:    rsaMinExponent
+ * Signature: ()J
+ */
+JNIEXPORT jlong JNICALL Java_com_wolfssl_wolfcrypt_Rsa_rsaMinExponent
+  (JNIEnv *, jclass);
+
+/*
+ * Class:     com_wolfssl_wolfcrypt_Rsa
  * Method:    wc_RsaPSS_Sign
  * Signature: ([BJIILcom/wolfssl/wolfcrypt/Rng;)[B
  */
@@ -263,11 +281,27 @@ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaPrivateDecryp
 
 /*
  * Class:     com_wolfssl_wolfcrypt_Rsa
+ * Method:    wc_RsaDirect
+ * Signature: ([BILcom/wolfssl/wolfcrypt/Rng;)[B
+ */
+JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_wolfcrypt_Rsa_wc_1RsaDirect
+  (JNIEnv *, jobject, jbyteArray, jint, jobject);
+
+/*
+ * Class:     com_wolfssl_wolfcrypt_Rsa
  * Method:    getDefaultRsaExponent
  * Signature: ()J
  */
 JNIEXPORT jlong JNICALL Java_com_wolfssl_wolfcrypt_Rsa_getDefaultRsaExponent
   (JNIEnv *, jclass);
+
+/*
+ * Class:     com_wolfssl_wolfcrypt_Rsa
+ * Method:    keyGenSizeAllowed
+ * Signature: (I)Z
+ */
+JNIEXPORT jboolean JNICALL Java_com_wolfssl_wolfcrypt_Rsa_keyGenSizeAllowed
+  (JNIEnv *, jclass, jint);
 
 #ifdef __cplusplus
 }

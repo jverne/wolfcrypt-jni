@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -31,11 +31,14 @@ import org.junit.rules.TestRule;
 import org.junit.rules.TestWatcher;
 import org.junit.runner.Description;
 
+import java.lang.ref.WeakReference;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Iterator;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.LinkedBlockingQueue;
 
 import java.security.KeyPairGenerator;
@@ -108,6 +111,74 @@ public class EccTest {
         assertArrayEquals(sharedSecretA, alice2.makeSharedSecret(bob));
     }
 
+    private static boolean isAndroid() {
+        return System.getProperty("java.runtime.name").contains("Android");
+    }
+
+    @Test
+    public void setRngShouldRetainRngReference() {
+        /* skip on Android, debuggable build GC behavior is unreliable */
+        if (isAndroid()) {
+            return;
+        }
+
+        Ecc ecc = new Ecc();
+        Rng callerRng = new Rng();
+        callerRng.init();
+
+        try {
+            ecc.setRng(callerRng);
+        } catch (WolfCryptException e) {
+            /* skip on FIPS v2 and selftest bundles */
+            if (e.getError() == WolfCryptError.NOT_COMPILED_IN) {
+                Assume.assumeNoException(e);
+            }
+            throw e;
+        }
+
+        /* Drop our only strong reference, the Ecc object must keep the Rng
+         * reachable while native holds a pointer to it */
+        WeakReference<Rng> ref = new WeakReference<Rng>(callerRng);
+        callerRng = null;
+        System.gc();
+
+        assertNotNull("Ecc must retain a strong reference to the Rng " +
+            "set via setRng()", ref.get());
+
+        /* Recover the strong reference for cleanup */
+        callerRng = ref.get();
+        ecc.releaseNativeStruct();
+        if (callerRng != null) {
+            callerRng.free();
+            callerRng.releaseNativeStruct();
+        }
+    }
+
+    @Test
+    public void sharedSecretShouldMatchUsingSetRng() {
+        Ecc alice = new Ecc();
+        Ecc bob = new Ecc();
+
+        synchronized (rngLock) {
+            try {
+                alice.setRng(rng);
+                bob.setRng(rng);
+            } catch (WolfCryptException e) {
+                /* skip on FIPS v2 and selftest bundles */
+                if (e.getError() == WolfCryptError.NOT_COMPILED_IN) {
+                    Assume.assumeNoException(e);
+                }
+                throw e;
+            }
+
+            alice.makeKey(rng, 32);
+            bob.makeKey(rng, 32);
+        }
+
+        assertArrayEquals(alice.makeSharedSecret(bob),
+            bob.makeSharedSecret(alice));
+    }
+
     @Test
     public void signatureShouldMatchDecodingKeys() {
         Ecc alice = new Ecc();
@@ -157,6 +228,37 @@ public class EccTest {
     }
 
     @Test
+    public void signWithFreedRngShouldThrow() {
+        Ecc alice = new Ecc();
+        Rng callerRng = new Rng();
+        callerRng.init();
+
+        alice.makeKey(callerRng, 32);
+        byte[] hash =
+            "Everyone gets Friday off.".getBytes(StandardCharsets.UTF_8);
+
+        /* A freed Rng makes native signing fail after the native signature
+         * buffer is allocated, exercising error cleanup */
+        callerRng.free();
+
+        try {
+            alice.sign(hash, callerRng);
+            fail("Ecc.sign() should throw with a freed Rng");
+        } catch (WolfCryptException e) {
+            /* test must throw */
+        }
+
+        /* Object must still sign correctly after the failed attempt */
+        callerRng.init();
+        byte[] signature = alice.sign(hash, callerRng);
+        assertTrue(alice.verify(hash, signature));
+
+        callerRng.free();
+        callerRng.releaseNativeStruct();
+        alice.releaseNativeStruct();
+    }
+
+    @Test
     public void eccCurveSizeFromName() {
         int size = 0;
 
@@ -192,6 +294,19 @@ public class EccTest {
             fail("Creating ECC key on bad curve should fail with exception");
         } catch (WolfCryptException e) {
             /* should throw exception here */
+        }
+    }
+
+    @Test
+    public void eccMakeKeyOnCurveNullRngReportsBadFuncArg() {
+        Ecc alice = new Ecc();
+        try {
+            /* A null Rng is an argument error, not a curve problem, so it
+             * must be reported as BAD_FUNC_ARG */
+            alice.makeKeyOnCurve(null, 32, "secp256r1");
+            fail("null Rng should fail with exception");
+        } catch (WolfCryptException e) {
+            assertEquals(WolfCryptError.BAD_FUNC_ARG, e.getError());
         }
     }
 
@@ -340,6 +455,57 @@ public class EccTest {
     }
 
     @Test
+    public void eccImportPublicRawVerifiesSignature() {
+
+        /* secp256r1 key pair, x and y are the public point coordinates
+         * from the pubKey used in signatureShouldMatchDecodingKeys */
+        byte[] prvKey = Util.h2b("30770201010420F8CF92"
+                + "6BBD1E28F1A8ABA1234F3274188850AD7EC7EC92"
+                + "F88F974DAF568965C7A00A06082A8648CE3D0301"
+                + "07A1440342000455BFF40F44509A3DCE9BB7F0C5"
+                + "4DF5707BD4EC248E1980EC5A4CA22403622C9BDA"
+                + "EFA2351243847616C6569506CC01A9BDF6751A42"
+                + "F7BDA9B236225FC75D7FB4");
+
+        byte[] x = Util.h2b("55BFF40F44509A3DCE9BB7"
+                + "F0C54DF5707BD4EC248E1980EC5A4CA22403622C9B");
+        byte[] y = Util.h2b("DAEFA2351243847616C656"
+                + "9506CC01A9BDF6751A42F7BDA9B236225FC75D7FB4");
+
+        byte[] hash =
+            "Everyone gets Friday off. ecc p".getBytes(StandardCharsets.UTF_8);
+
+        Ecc alice = new Ecc();
+        Ecc bob = new Ecc();
+
+        try {
+            alice.privateKeyDecode(prvKey);
+
+            byte[] signature = null;
+            synchronized (rngLock) {
+                signature = alice.sign(hash, rng);
+            }
+
+            bob.importPublicRaw(x, y, "secp256r1");
+            assertTrue(bob.verify(hash, signature));
+
+            /* coordinate size not matching curve must be rejected */
+            Ecc shortX = new Ecc();
+            try {
+                shortX.importPublicRaw(Arrays.copyOf(x, 16), y, "secp256r1");
+                fail("importPublicRaw with short x coordinate should fail");
+            } catch (WolfCryptException e) {
+                /* expected */
+            } finally {
+                shortX.releaseNativeStruct();
+            }
+        } finally {
+            alice.releaseNativeStruct();
+            bob.releaseNativeStruct();
+        }
+    }
+
+    @Test
     public void getEccCurveNameFromSpec()
         throws InvalidAlgorithmParameterException, NoSuchAlgorithmException {
 
@@ -450,21 +616,17 @@ public class EccTest {
                         alice2.releaseNativeStruct();
                         aliceX963.releaseNativeStruct();
                         bob.releaseNativeStruct();
+                        results.add(failed);
                         latch.countDown();
-                    }
-
-                    if (failed == 1) {
-                        results.add(1);
-                    }
-                    else {
-                        results.add(0);
                     }
                 }
             });
         }
 
         /* wait for all threads to complete */
-        latch.await();
+        assertTrue("timed out waiting for threads to finish",
+            latch.await(120, TimeUnit.SECONDS));
+        service.shutdown();
 
         /* Look for any failures that happened */
         Iterator<Integer> listIterator = results.iterator();
@@ -572,21 +734,17 @@ public class EccTest {
                             bob.releaseNativeStruct();
                             bob = null;
                         }
+                        results.add(failed);
                         latch.countDown();
-                    }
-
-                    if (failed == 1) {
-                        results.add(1);
-                    }
-                    else {
-                        results.add(0);
                     }
                 }
             });
         }
 
         /* wait for all threads to complete */
-        latch.await();
+        assertTrue("timed out waiting for threads to finish",
+            latch.await(120, TimeUnit.SECONDS));
+        service.shutdown();
 
         /* Look for any failures that happened */
         Iterator<Integer> listIterator = results.iterator();
@@ -792,7 +950,9 @@ public class EccTest {
         }
 
         /* Wait for all threads to complete */
-        latch.await();
+        assertTrue("timed out waiting for threads to finish",
+            latch.await(120, TimeUnit.SECONDS));
+        service.shutdown();
 
         /* Verify all results are consistent */
         String[] firstResult = results.poll();
@@ -834,7 +994,9 @@ public class EccTest {
         }
 
         /* Wait for all threads to complete */
-        latch.await();
+        assertTrue("timed out waiting for threads to finish",
+            latch.await(120, TimeUnit.SECONDS));
+        service.shutdown();
 
         /* Verify all results are consistent */
         String[] firstResult = results.poll();

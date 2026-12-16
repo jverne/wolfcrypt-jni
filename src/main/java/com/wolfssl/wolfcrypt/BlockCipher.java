@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -30,6 +30,9 @@ import javax.crypto.ShortBufferException;
  * Common API for block ciphers.
  */
 public abstract class BlockCipher extends NativeStruct {
+
+    /* PKCS#7 stores the pad length in one byte (RFC 5652) */
+    private static final int PKCS7_MAX_BLOCK_SIZE = 255;
 
     private WolfCryptState state = WolfCryptState.UNINITIALIZED;
 
@@ -184,9 +187,22 @@ public abstract class BlockCipher extends NativeStruct {
         checkStateAndInitialize();
         throwIfKeyNotLoaded();
 
-        byte[] output = new byte[input.length];
+        if (input == null || offset < 0 || length < 0 ||
+            ((long)offset + (long)length) > input.length) {
+            throw new WolfCryptException(WolfCryptError.BAD_FUNC_ARG.getCode());
+        }
 
-        native_update(opmode, input, offset, length, output, 0);
+        int outputLength;
+        byte[] output = new byte[length];
+
+        outputLength = native_update(opmode, input, offset, length, output, 0);
+
+        if (outputLength != length) {
+            /* resize array to match actual output length */
+            byte[] tmp = new byte[outputLength];
+            System.arraycopy(output, 0, tmp, 0, outputLength);
+            output = tmp;
+        }
 
         return output;
     }
@@ -262,12 +278,23 @@ public abstract class BlockCipher extends NativeStruct {
         return ret;
     }
 
+    /**
+     * Zeroize contents of the native structure. Called by releaseNativeStruct()
+     * before the native structure memory is freed, subclasses override to
+     * wipe key material.
+     */
+    protected void nativeFree() {
+    }
+
     @Override
     public synchronized void releaseNativeStruct() {
         synchronized (stateLock) {
             if ((state != WolfCryptState.UNINITIALIZED) &&
                 (state != WolfCryptState.RELEASED)) {
-                super.releaseNativeStruct();
+                synchronized (pointerLock) {
+                    nativeFree();
+                    super.releaseNativeStruct();
+                }
                 state = WolfCryptState.RELEASED;
             }
         }
@@ -304,13 +331,16 @@ public abstract class BlockCipher extends NativeStruct {
     /**
      * Pad input data with PKCS#7 padding.
      *
+     * A zero-length input is accepted and results in one full block of
+     * padding.
+     *
      * @param in Input data to be padded
      * @param blockSize Block size of algorithm being used
      *
      * @return Byte array which includes PKCS#7 padding on end
      *
-     * @throws WolfCryptException if input is null, zero length,
-     *         or blockSize is invalid
+     * @throws WolfCryptException if input is null or blockSize is not
+     *         between 1 and 255
      */
     public static synchronized byte[] padPKCS7(byte[] in, int blockSize)
         throws WolfCryptException {
@@ -323,8 +353,9 @@ public abstract class BlockCipher extends NativeStruct {
                 "Input array is null");
         }
 
-        if (blockSize == 0) {
-            throw new WolfCryptException("Block size is 0");
+        if (blockSize <= 0 || blockSize > PKCS7_MAX_BLOCK_SIZE) {
+            throw new WolfCryptException("Block size must be between 1 and " +
+                PKCS7_MAX_BLOCK_SIZE);
         }
 
         padSz = blockSize - (in.length % blockSize);
@@ -354,41 +385,45 @@ public abstract class BlockCipher extends NativeStruct {
      */
     public static synchronized byte[] unPadPKCS7(byte[] in, int blockSize) {
 
-        byte padValue = 0;
+        int len = 0;
+        int count = 0;
+        int position = 0;
+        int failed = 0;
         byte[] unpadded = null;
-        boolean valid = true;
 
         if (in == null || in.length == 0) {
-            throw new WolfCryptException(
-                "Input array is null or zero length");
+            throw new WolfCryptException("Input array is null or zero length");
         }
 
-        if (blockSize == 0) {
-            throw new WolfCryptException("Block size is 0");
+        if (blockSize <= 0) {
+            throw new WolfCryptException("Block size must be positive");
         }
 
-        padValue = in[in.length - 1];
-
-        /* verify pad value is less than or equal to block size */
-        if ((padValue & 0xff) > blockSize) {
-            throw new WolfCryptException(
-                "Invalid pad value, larger than block size");
+        if (in.length < blockSize || (in.length % blockSize) != 0) {
+            throw new WolfCryptException("Invalid PKCS#7 padding");
         }
 
-        /* verify pad bytes are consistent */
-        for (int i = in.length; i > in.length - (padValue & 0xff); i--) {
-            if (in[i - 1] != padValue) {
-                valid = false;
-            }
+        len = in.length;
+        count = in[len - 1] & 0xff;
+
+        /* Validate PKCS#7 padding in constant time */
+        position = blockSize - count;
+
+        /* pad value must be in the range [1, blockSize] */
+        failed = ((count - 1) | (blockSize - count)) >> 31;
+
+        /* each of the final 'count' bytes must equal count */
+        for (int i = 0; i < blockSize; i++) {
+            int b = in[len - blockSize + i] & 0xff;
+            failed |= (b ^ count) & ~((i - position) >> 31);
         }
 
-        unpadded = new byte[in.length - (padValue & 0xff)];
-        System.arraycopy(in, 0, unpadded, 0, in.length - (padValue & 0xff));
-
-        if (!valid) {
-            throw new WolfCryptException(
-                "Invalid PKCS#7 padding, pad bytes not consistent");
+        if (failed != 0) {
+            throw new WolfCryptException("Invalid PKCS#7 padding");
         }
+
+        unpadded = new byte[len - count];
+        System.arraycopy(in, 0, unpadded, 0, len - count);
 
         return unpadded;
     }

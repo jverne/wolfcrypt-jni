@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -23,10 +23,15 @@ package com.wolfssl.wolfcrypt.test;
 
 import static org.junit.Assert.*;
 
+import java.nio.ByteBuffer;
+
+import org.junit.Assume;
 import org.junit.Test;
 import org.junit.BeforeClass;
 
 import com.wolfssl.wolfcrypt.Asn;
+import com.wolfssl.wolfcrypt.WolfCryptError;
+import com.wolfssl.wolfcrypt.WolfCryptException;
 
 /**
  * Unit tests for Asn class, particularly dynamic OID retrieval
@@ -42,7 +47,7 @@ public class AsnTest {
             /* wolfCrypt JNI library not found, skip tests */
             System.out.println("wolfCrypt JNI library not found, " +
                                "skipping tests");
-            org.junit.Assume.assumeTrue(false);
+            Assume.assumeTrue(false);
         }
     }
 
@@ -63,6 +68,29 @@ public class AsnTest {
         assertNotEquals("SHA3_256h should not be zero", 0, Asn.SHA3_256h);
         assertNotEquals("SHA3_384h should not be zero", 0, Asn.SHA3_384h);
         assertNotEquals("SHA3_512h should not be zero", 0, Asn.SHA3_512h);
+        assertNotEquals("ED25519k should not be zero", 0, Asn.ED25519k);
+        assertNotEquals("ED448k should not be zero", 0, Asn.ED448k);
+        assertNotEquals("ED25519k and ED448k must differ", Asn.ED25519k,
+            Asn.ED448k);
+    }
+
+    @Test
+    public void testEdDsaKeySumsMatchPkcs8() {
+
+        /* PKCS#8 v1 envelopes around the RFC 8032 test keys */
+        byte[] ed25519 = Util.h2b("302e020100300506032b657004220420" +
+            Util.b2h(Ed25519TestVectors.SKEY1));
+        byte[] ed448 = Util.h2b("3047020100300506032b6571043b0439" +
+            Util.b2h(Ed448TestVectors.SKEY1));
+
+        try {
+            assertEquals(Asn.ED25519k, Asn.getPkcs8AlgoID(ed25519));
+            assertEquals(Asn.ED448k, Asn.getPkcs8AlgoID(ed448));
+        } catch (WolfCryptException e) {
+            Assume.assumeTrue("PKCS#8 not compiled in",
+                e.getError() != WolfCryptError.NOT_COMPILED_IN);
+            throw e;
+        }
     }
 
     @Test
@@ -102,6 +130,70 @@ public class AsnTest {
         assertTrue("MD5 encoding should be successful", encodedLength > 40);
         assertTrue("MD5 encoding should be reasonable length",
                    encodedLength < 100);
+    }
+
+    @Test
+    public void testEncodeSignatureRejectsBadSizes() {
+
+        byte[] hash = new byte[32];
+
+        /* Undersized output array should be rejected, not overflowed */
+        byte[] tinyOut = new byte[4];
+        assertTrue("undersized output array should be rejected",
+                   Asn.encodeSignature(tinyOut, hash, hash.length,
+                                       Asn.SHA256h) < 0);
+
+        /* hashSize larger than hash array should be rejected, not overread */
+        byte[] out = new byte[512];
+        assertTrue("hashSize > hash.length should be rejected",
+                   Asn.encodeSignature(out, hash, hash.length + 100,
+                                       Asn.SHA256h) < 0);
+
+        /* Negative hashSize should be rejected, not cast to huge word32 */
+        assertTrue("negative hashSize should be rejected",
+                   Asn.encodeSignature(out, hash, -1, Asn.SHA256h) < 0);
+
+        /* Properly sized buffers should still succeed */
+        assertTrue("valid sizes should still encode",
+                   Asn.encodeSignature(out, hash, hash.length,
+                                       Asn.SHA256h) > 0);
+    }
+
+    @Test
+    public void testEncodeSignatureByteBufferRejectsBadSizes() {
+
+        ByteBuffer hash = ByteBuffer.allocateDirect(32);
+
+        /* Undersized output buffer should be rejected, not overflowed */
+        ByteBuffer tinyOut = ByteBuffer.allocateDirect(4);
+        try {
+            Asn.encodeSignature(tinyOut, hash, hash.limit(), Asn.SHA256h);
+            fail("undersized output buffer should throw");
+        } catch (WolfCryptException e) {
+            /* expected */
+        }
+
+        /* hashSize larger than hash buffer should be rejected */
+        ByteBuffer out = ByteBuffer.allocateDirect(512);
+        try {
+            Asn.encodeSignature(out, hash, hash.limit() + 100, Asn.SHA256h);
+            fail("hashSize > hash.limit() should throw");
+        } catch (WolfCryptException e) {
+            /* expected */
+        }
+
+        /* Negative hashSize should be rejected */
+        try {
+            Asn.encodeSignature(out, hash, -1, Asn.SHA256h);
+            fail("negative hashSize should throw");
+        } catch (WolfCryptException e) {
+            /* expected */
+        }
+
+        /* Properly sized buffers should still succeed */
+        out.limit(out.capacity());
+        Asn.encodeSignature(out, hash, hash.limit(), Asn.SHA256h);
+        assertTrue("valid sizes should still encode", out.limit() > 0);
     }
 
     @Test

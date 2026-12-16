@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -28,6 +28,7 @@
 #elif !defined(__ANDROID__)
     #include <wolfssl/options.h>
 #endif
+#include <wolfssl/version.h>
 
 #include <wolfssl/ssl.h>
 #include <wolfssl/error-ssl.h>
@@ -40,13 +41,11 @@
 #include <wolfcrypt_jni_debug.h>
 
 /* Check if CertPathBuilder feature is available.
- * CertPathBuilder requires wolfSSL >= 5.8.0 for proper X509_STORE chain
- * building support. Older versions have issues with reference counting
- * and chain building. */
+ * CertPathBuilder requires wolfSSL >= 5.9.2. Older versions have issues
+ * with reference counting and chain building. */
 static int isCertPathBuilderAvailable(void)
 {
-#if defined(OPENSSL_EXTRA) && \
-    (LIBWOLFSSL_VERSION_HEX >= 0x05008000)
+#if defined(OPENSSL_EXTRA) && (LIBWOLFSSL_VERSION_HEX >= 0x05009002)
     return 1;
 #else
     return 0;
@@ -136,7 +135,7 @@ JNIEXPORT jlong JNICALL Java_com_wolfssl_wolfcrypt_WolfSSLX509StoreCtx_wolfSSL_1
     (void)jcl;
 
     if (!isCertPathBuilderAvailable()) {
-        LogStr("CertPathBuilder requires wolfSSL >= 5.8.0\n");
+        LogStr("CertPathBuilder requires wolfSSL >= 5.9.2\n");
         return 0;
     }
 
@@ -286,6 +285,10 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_wolfcrypt_WolfSSLX509StoreCtx_wolfSSL_1X
     if (ret != WOLFSSL_SUCCESS) {
         LogStr("wolfSSL_X509_STORE_add_cert() failed: %d\n", ret);
         wolfSSL_X509_free(x509);
+        /* Normalize to negative so Java does not read failure as success */
+        if (ret >= 0) {
+            ret = BAD_STATE_E;
+        }
         return ret;
     }
     ret = 0;

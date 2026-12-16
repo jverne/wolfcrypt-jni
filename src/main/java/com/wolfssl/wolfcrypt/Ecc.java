@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -24,6 +24,7 @@ package com.wolfssl.wolfcrypt;
 import java.math.BigInteger;
 import java.security.InvalidAlgorithmParameterException;
 import java.security.spec.EllipticCurve;
+import java.util.Arrays;
 import java.security.spec.ECParameterSpec;
 import java.security.spec.ECFieldFp;
 
@@ -89,6 +90,7 @@ public class Ecc extends NativeStruct {
 
                 synchronized (pointerLock) {
                     wc_ecc_free();
+                    super.releaseNativeStruct();
                 }
 
                 synchronized (rngLock) {
@@ -99,7 +101,6 @@ public class Ecc extends NativeStruct {
                     }
                 }
 
-                super.releaseNativeStruct();
                 state = WolfCryptState.RELEASED;
             }
         }
@@ -119,6 +120,7 @@ public class Ecc extends NativeStruct {
     private native void wc_ecc_make_key(Rng rng, int size);
     private native void wc_ecc_make_key_ex(Rng rng, int size, String curveName);
     private native void wc_ecc_check_key();
+    private native void wc_ecc_set_rng(Rng rng);
     private native byte[] wc_ecc_shared_secret(Ecc pubKey, Rng rng);
     private native void wc_ecc_import_private(byte[] privKey, byte[] x963Key,
                                               String curveName);
@@ -289,6 +291,33 @@ public class Ecc extends NativeStruct {
 
         synchronized (pointerLock) {
             wc_ecc_check_key();
+        }
+    }
+
+    /**
+     * Associate Rng with this Ecc key.
+     *
+     * @param rng initialized Rng object
+     *
+     * @throws WolfCryptException if native operation fails
+     * @throws IllegalStateException if object has been released
+     */
+    public synchronized void setRng(Rng rng)
+        throws WolfCryptException, IllegalStateException {
+
+        checkStateAndInitialize();
+
+        synchronized (pointerLock) {
+            wc_ecc_set_rng(rng);
+        }
+
+        synchronized (rngLock) {
+            if (this.weOwnRng && this.rng != null && this.rng != rng) {
+                this.rng.free();
+                this.rng.releaseNativeStruct();
+            }
+            this.rng = rng;
+            this.weOwnRng = false;
         }
     }
 
@@ -673,6 +702,7 @@ public class Ecc extends NativeStruct {
         if ((bytes.length == fieldSizeBytes + 1) && (bytes[0] == 0)) {
             byte[] result = new byte[fieldSizeBytes];
             System.arraycopy(bytes, 1, result, 0, fieldSizeBytes);
+            Arrays.fill(bytes, (byte)0);
             return result;
         }
 
@@ -681,6 +711,7 @@ public class Ecc extends NativeStruct {
             byte[] result = new byte[fieldSizeBytes];
             System.arraycopy(bytes, 0, result, fieldSizeBytes - bytes.length,
                 bytes.length);
+            Arrays.fill(bytes, (byte)0);
             return result;
         }
 

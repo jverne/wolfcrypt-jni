@@ -6,7 +6,7 @@
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -189,6 +189,10 @@ public class WolfCryptDHPublicKey implements DHPublicKey, Destroyable {
             }
             pLen = WolfCryptASN1Util.getDERLength(derData, idx);
             idx += WolfCryptASN1Util.getDERLengthSize(derData, idx);
+            if (pLen < 0 || pLen > derData.length - idx) {
+                throw new IllegalArgumentException(
+                    "Invalid X.509: p length exceeds buffer");
+            }
             pBytes = new byte[pLen];
             System.arraycopy(derData, idx, pBytes, 0, pLen);
             p = new BigInteger(1, pBytes);
@@ -201,6 +205,10 @@ public class WolfCryptDHPublicKey implements DHPublicKey, Destroyable {
             }
             gLen = WolfCryptASN1Util.getDERLength(derData, idx);
             idx += WolfCryptASN1Util.getDERLengthSize(derData, idx);
+            if (gLen < 0 || gLen > derData.length - idx) {
+                throw new IllegalArgumentException(
+                    "Invalid X.509: g length exceeds buffer");
+            }
             gBytes = new byte[gLen];
             System.arraycopy(derData, idx, gBytes, 0, gLen);
             g = new BigInteger(1, gBytes);
@@ -224,9 +232,29 @@ public class WolfCryptDHPublicKey implements DHPublicKey, Destroyable {
             }
             pubLen = WolfCryptASN1Util.getDERLength(derData, idx);
             idx += WolfCryptASN1Util.getDERLengthSize(derData, idx);
+            if (pubLen < 0 || pubLen > derData.length - idx) {
+                throw new IllegalArgumentException(
+                    "Invalid X.509: public value length exceeds buffer");
+            }
             pubBytes = new byte[pubLen];
             System.arraycopy(derData, idx, pubBytes, 0, pubLen);
             publicVal = new BigInteger(1, pubBytes);
+
+            /* Validate public key is in range 1 < Y < p-1. Values of 0,
+             * 1, or p-1 are degenerate and yield a weak or constant shared
+             * secret. Matches native wc_DhCheckPubKey range check. */
+            if (publicVal.compareTo(BigInteger.ONE) <= 0 ||
+                publicVal.compareTo(p.subtract(BigInteger.ONE)) >= 0) {
+                throw new IllegalArgumentException(
+                    "DH public key value out of range: " +
+                    "must satisfy 1 < Y < p-1");
+            }
+
+            /* Reject a prime below the minimum wolfCrypt will generate */
+            if (p.bitLength() < Dh.DH_MIN_SIZE) {
+                throw new IllegalArgumentException(
+                    "DH prime must be at least " + Dh.DH_MIN_SIZE + " bits");
+            }
 
             /* Store extracted values */
             this.publicValue = publicVal;
@@ -364,6 +392,10 @@ public class WolfCryptDHPublicKey implements DHPublicKey, Destroyable {
             }
             pLen = WolfCryptASN1Util.getDERLength(this.encoded, idx);
             idx += WolfCryptASN1Util.getDERLengthSize(this.encoded, idx);
+            if (pLen < 0 || pLen > this.encoded.length - idx) {
+                throw new IllegalStateException(
+                    "Invalid X.509: p length exceeds buffer");
+            }
             pBytes = new byte[pLen];
             System.arraycopy(this.encoded, idx, pBytes, 0, pLen);
             p = new BigInteger(1, pBytes);
@@ -376,6 +408,10 @@ public class WolfCryptDHPublicKey implements DHPublicKey, Destroyable {
             }
             gLen = WolfCryptASN1Util.getDERLength(this.encoded, idx);
             idx += WolfCryptASN1Util.getDERLengthSize(this.encoded, idx);
+            if (gLen < 0 || gLen > this.encoded.length - idx) {
+                throw new IllegalStateException(
+                    "Invalid X.509: g length exceeds buffer");
+            }
             gBytes = new byte[gLen];
             System.arraycopy(this.encoded, idx, gBytes, 0, gLen);
             g = new BigInteger(1, gBytes);
@@ -462,6 +498,10 @@ public class WolfCryptDHPublicKey implements DHPublicKey, Destroyable {
             }
             pubLen = WolfCryptASN1Util.getDERLength(this.encoded, idx);
             idx += WolfCryptASN1Util.getDERLengthSize(this.encoded, idx);
+            if (pubLen < 0 || pubLen > this.encoded.length - idx) {
+                throw new IllegalStateException(
+                    "Invalid X.509: public value length exceeds buffer");
+            }
             pubBytes = new byte[pubLen];
             System.arraycopy(this.encoded, idx, pubBytes, 0, pubLen);
             publicVal = new BigInteger(1, pubBytes);

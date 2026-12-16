@@ -9,6 +9,8 @@ extern "C" {
 #endif
 #undef com_wolfssl_wolfcrypt_Des3_NULL
 #define com_wolfssl_wolfcrypt_Des3_NULL 0LL
+#undef com_wolfssl_wolfcrypt_Des3_PKCS7_MAX_BLOCK_SIZE
+#define com_wolfssl_wolfcrypt_Des3_PKCS7_MAX_BLOCK_SIZE 255L
 #undef com_wolfssl_wolfcrypt_Des3_KEY_SIZE
 #define com_wolfssl_wolfcrypt_Des3_KEY_SIZE 24L
 #undef com_wolfssl_wolfcrypt_Des3_BLOCK_SIZE
@@ -17,6 +19,14 @@ extern "C" {
 #define com_wolfssl_wolfcrypt_Des3_ENCRYPT_MODE 0L
 #undef com_wolfssl_wolfcrypt_Des3_DECRYPT_MODE
 #define com_wolfssl_wolfcrypt_Des3_DECRYPT_MODE 1L
+/*
+ * Class:     com_wolfssl_wolfcrypt_Des3
+ * Method:    wc_Des3Free
+ * Signature: ()V
+ */
+JNIEXPORT void JNICALL Java_com_wolfssl_wolfcrypt_Des3_wc_1Des3Free
+  (JNIEnv *, jobject);
+
 /*
  * Class:     com_wolfssl_wolfcrypt_Des3
  * Method:    native_set_key_internal
